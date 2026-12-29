@@ -249,6 +249,11 @@ export async function saveCachedTest(record: CachedCheckpointTestRecord): Promis
   await db.put('checkpointTests', record);
 }
 
+export async function deleteCachedTest(goalId: string, checkpointId: string): Promise<void> {
+  const db = await getDb();
+  await db.delete('checkpointTests', `${goalId}:${checkpointId}`);
+}
+
 /* --- Badges --- */
 export async function listBadges(): Promise<BadgeRecord[]> {
   const db = await getDb();

@@ -5,6 +5,7 @@
 
 export * from './gemma';
 export * from './sceneDsl';
+export * from './goals';
 
 /**
  * Palette tokens from Stitch project 15937979491095774562

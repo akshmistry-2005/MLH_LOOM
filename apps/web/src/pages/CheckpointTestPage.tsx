@@ -1,97 +1,323 @@
-import { useState } from 'react';
-import { Link } from 'react-router-dom';
-
-const QUESTIONS = [
-  {
-    q: '1. Where does glycolysis take place inside the cell?',
-    opts: ['In the cytoplasm', 'Inside the nucleus', 'In the cell wall', 'Inside the vacuole'],
-    a: 0,
-  },
-  {
-    q: '2. Which molecule is the main energy currency produced by respiration?',
-    opts: ['Glucose', 'ATP', 'Starch', 'Nitrogen'],
-    a: 1,
-  },
-  {
-    q: '3. Which organelle hosts the Krebs cycle?',
-    opts: ['Ribosome', 'Golgi body', 'Mitochondrion', 'Lysosome'],
-    a: 2,
-  },
-  {
-    q: '4. What gas is required for aerobic respiration?',
-    opts: ['Helium', 'Oxygen', 'Methane', 'Argon'],
-    a: 1,
-  },
-  {
-    q: '5. How many net ATP molecules are made directly in glycolysis?',
-    opts: ['2 ATP', '18 ATP', '38 ATP', '100 ATP'],
-    a: 0,
-  },
-  {
-    q: '6. What is glucose broken down into at the end of glycolysis?',
-    opts: ['Cellulose', 'Pyruvate', 'Amino acids', 'Chlorophyll'],
-    a: 1,
-  },
-  {
-    q: '7. Which process happens when oxygen is absent in muscle cells?',
-    opts: ['Photosynthesis', 'Lactic acid fermentation', 'Transpiration', 'Osmosis'],
-    a: 1,
-  },
-  {
-    q: '8. Which enzyme spins like a tiny turbine to make ATP?',
-    opts: ['Amylase', 'ATP Synthase', 'Catalase', 'Lipase'],
-    a: 1,
-  },
-  {
-    q: '9. What waste gas is exhaled from the Krebs cycle?',
-    opts: ['Carbon dioxide', 'Hydrogen', 'Neon', 'Ozone'],
-    a: 0,
-  },
-  {
-    q: '10. Roughly how many total ATP molecules come from one glucose?',
-    opts: ['4–6 ATP', '30–32 ATP', '200 ATP', '1 ATP'],
-    a: 1,
-  },
-];
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { motion } from 'framer-motion';
+import {
+  PASS_MARK_COUNT,
+  PASS_MARK_PERCENT,
+  TOTAL_TEST_QUESTIONS,
+  type CheckpointQuestion,
+  type ProfessorPose,
+} from '@loom/shared';
+import { ProfessorLoom } from '../components/ProfessorLoom';
+import { useClassroom } from '../context/ClassroomContext';
+import {
+  deleteCachedTest,
+  getCachedTest,
+  listBadges,
+  listGoals,
+  saveBadge,
+  saveCachedTest,
+  saveGoal,
+  type GoalRecord,
+} from '../lib/db';
+import {
+  STARTER_CP3_QUESTIONS,
+  buildStarterGoalRecord,
+  ensureBadgesForGoal,
+  generateCheckpointQuestions,
+} from '../lib/goalPipeline';
+import { LoomApiError } from '../lib/gemmaClient';
 
 const LETTERS = ['A', 'B', 'C', 'D'];
+const CONFETTI_COLORS = ['#F3E3B4', '#426655', '#316387', '#004C4F', '#D7EDE0', '#DBEAF7'];
 
 export function CheckpointTestPage() {
+  const { goalId: paramGoalId, checkpointId: paramCpId } = useParams();
+  const { refreshAll, logActivity } = useClassroom();
+
+  const [goal, setGoal] = useState<GoalRecord | null>(null);
+  const [cpId, setCpId] = useState<string>('');
+  const [questions, setQuestions] = useState<CheckpointQuestion[]>([]);
   const [qIdx, setQIdx] = useState(0);
-  const [picked, setPicked] = useState<number | null>(null);
-  const [score, setScore] = useState(0);
-  const [reaction, setReaction] = useState('"Take your time! Tap the card you think fits best."');
-  const [result, setResult] = useState<{ passed: boolean; correct: number } | null>(null);
+  const [answers, setAnswers] = useState<Array<number | null>>(
+    Array(TOTAL_TEST_QUESTIONS).fill(null),
+  );
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [usingBackupSet, setUsingBackupSet] = useState(false);
+  const [finished, setFinished] = useState(false);
+  const [profPose, setProfPose] = useState<ProfessorPose>('thinking');
+  const [profText, setProfText] = useState('"Take your time! Tap the card you think fits best."');
 
-  const item = QUESTIONS[qIdx];
+  const activeCp = goal?.checkpoints.find((c) => c.id === cpId) ?? goal?.checkpoints[0];
 
-  function pickOption(idx: number) {
-    if (picked !== null) return;
-    setPicked(idx);
-    if (idx === item.a) {
-      setScore((s) => s + 1);
-      setReaction('"Spot on! Professor Loom gives a cheerful nod!"');
+  const loadOrGenerateTest = useCallback(
+    async (
+      targetGoal: GoalRecord,
+      targetCpId: string,
+      forceFresh: boolean,
+      avoid: string[] = [],
+    ) => {
+      setLoading(true);
+      setErrorMsg(null);
+      setFinished(false);
+      setUsingBackupSet(false);
+
+      const cp = targetGoal.checkpoints.find((c) => c.id === targetCpId);
+      if (!cp) {
+        setErrorMsg('Could not find that checkpoint.');
+        setLoading(false);
+        return;
+      }
+
+      if (!forceFresh) {
+        const cached = await getCachedTest(targetGoal.id, cp.id);
+        if (
+          cached &&
+          Array.isArray(cached.questions) &&
+          cached.questions.length === TOTAL_TEST_QUESTIONS &&
+          !cached.completed
+        ) {
+          setQuestions(cached.questions as CheckpointQuestion[]);
+          setQIdx(Math.min(cached.currentIndex, TOTAL_TEST_QUESTIONS - 1));
+          setAnswers(
+            cached.answers.length === TOTAL_TEST_QUESTIONS
+              ? cached.answers
+              : Array(TOTAL_TEST_QUESTIONS).fill(null),
+          );
+          setProfPose('encouraging');
+          setProfText('"Welcome back! Pick up right where you left off."');
+          setLoading(false);
+          return;
+        }
+      } else {
+        await deleteCachedTest(targetGoal.id, cp.id);
+      }
+
+      try {
+        const gen = await generateCheckpointQuestions({
+          goal: targetGoal.goal,
+          checkpointTitle: cp.title,
+          topics: cp.topics,
+          syllabusText: targetGoal.syllabusText,
+          avoidQuestions: avoid,
+        });
+        setQuestions(gen.questions);
+        setQIdx(0);
+        const freshAnswers = Array<number | null>(TOTAL_TEST_QUESTIONS).fill(null);
+        setAnswers(freshAnswers);
+        await saveCachedTest({
+          key: `${targetGoal.id}:${cp.id}`,
+          goalId: targetGoal.id,
+          checkpointId: cp.id,
+          questions: gen.questions,
+          currentIndex: 0,
+          answers: freshAnswers,
+          completed: false,
+          generatedAt: Date.now(),
+        });
+        setProfPose('encouraging');
+        setProfText('"Take your time! Tap the card you think fits best."');
+      } catch (err) {
+        if (targetGoal.id === 'goal_ap_bio' || cp.id === 'cp3') {
+          // Graceful clearly-labeled offline backup for the starter AP Biology demo checkpoint
+          setQuestions(STARTER_CP3_QUESTIONS);
+          setQIdx(0);
+          const freshAnswers = Array<number | null>(TOTAL_TEST_QUESTIONS).fill(null);
+          setAnswers(freshAnswers);
+          setUsingBackupSet(true);
+          await saveCachedTest({
+            key: `${targetGoal.id}:${cp.id}`,
+            goalId: targetGoal.id,
+            checkpointId: cp.id,
+            questions: STARTER_CP3_QUESTIONS,
+            currentIndex: 0,
+            answers: freshAnswers,
+            completed: false,
+            generatedAt: Date.now(),
+          });
+          setProfPose('encouraging');
+          setProfText(
+            '"Gemma 4 is busy right now — using our saved 10-question backup set!"',
+          );
+        } else {
+          setErrorMsg(
+            err instanceof LoomApiError
+              ? err.professorMessage
+              : 'Could not generate 10 questions right now. Please try again!',
+          );
+          setProfPose('kind-sad');
+        }
+      } finally {
+        setLoading(false);
+      }
+    },
+    [],
+  );
+
+  // Initial load from IndexedDB (guarded against React StrictMode double-invoke)
+  const startedKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    const loadKey = `${paramGoalId ?? 'default'}:${paramCpId ?? 'default'}`;
+    if (startedKeyRef.current === loadKey) return;
+    startedKeyRef.current = loadKey;
+
+    void (async () => {
+      let allGoals = await listGoals();
+      if (allGoals.length === 0) {
+        const starter = buildStarterGoalRecord();
+        await saveGoal(starter);
+        await ensureBadgesForGoal(starter);
+        allGoals = [starter];
+      }
+      const chosenGoal =
+        (paramGoalId ? allGoals.find((g) => g.id === paramGoalId) : undefined) ?? allGoals[0];
+      const chosenCp =
+        (paramCpId ? chosenGoal.checkpoints.find((c) => c.id === paramCpId) : undefined) ??
+        chosenGoal.checkpoints.find((c) => c.status === 'unlocked' || c.status === 'in-progress') ??
+        chosenGoal.checkpoints[0];
+
+      setGoal(chosenGoal);
+      setCpId(chosenCp.id);
+      await loadOrGenerateTest(chosenGoal, chosenCp.id, false);
+    })();
+  }, [paramGoalId, paramCpId, loadOrGenerateTest]);
+
+  const currentQuestion = questions[qIdx];
+  const currentAnswer = answers[qIdx];
+  const correctCount = questions.reduce(
+    (sum, q, i) => sum + (answers[i] === q.correctIndex ? 1 : 0),
+    0,
+  );
+  const scorePct = Math.round((correctCount / TOTAL_TEST_QUESTIONS) * 100);
+  const passed = correctCount >= PASS_MARK_COUNT;
+
+  async function pickOption(optionIdx: number) {
+    if (!currentQuestion || currentAnswer !== null || !goal || !activeCp) return;
+    const nextAnswers = answers.map((a, i) => (i === qIdx ? optionIdx : a));
+    setAnswers(nextAnswers);
+
+    if (optionIdx === currentQuestion.correctIndex) {
+      setProfPose('celebrating');
+      setProfText(`"Spot on! ${currentQuestion.explanation}"`);
     } else {
-      setReaction('"Good try! Keep going — you have got this!"');
+      setProfPose('encouraging');
+      setProfText(`"Not quite — ${currentQuestion.explanation}"`);
+    }
+
+    await saveCachedTest({
+      key: `${goal.id}:${activeCp.id}`,
+      goalId: goal.id,
+      checkpointId: activeCp.id,
+      questions,
+      currentIndex: qIdx,
+      answers: nextAnswers,
+      completed: false,
+      generatedAt: Date.now(),
+    });
+  }
+
+  async function finishAndGrade() {
+    if (!goal || !activeCp) return;
+    const finalCorrect = questions.reduce(
+      (sum, q, i) => sum + (answers[i] === q.correctIndex ? 1 : 0),
+      0,
+    );
+    const finalPct = Math.round((finalCorrect / TOTAL_TEST_QUESTIONS) * 100);
+    const didPass = finalCorrect >= PASS_MARK_COUNT;
+
+    setFinished(true);
+    setProfPose(didPass ? 'celebrating' : 'kind-sad');
+
+    await saveCachedTest({
+      key: `${goal.id}:${activeCp.id}`,
+      goalId: goal.id,
+      checkpointId: activeCp.id,
+      questions,
+      currentIndex: qIdx,
+      answers,
+      completed: true,
+      score: finalPct,
+      generatedAt: Date.now(),
+    });
+
+    if (didPass) {
+      // Mark checkpoint completed, open next checkpoint, unlock badge!
+      const cpIndex = goal.checkpoints.findIndex((c) => c.id === activeCp.id);
+      const nextCheckpoints = goal.checkpoints.map((cp, idx) => {
+        if (idx === cpIndex) {
+          return {
+            ...cp,
+            status: 'completed' as const,
+            bestScore: Math.max(cp.bestScore ?? 0, finalPct),
+          };
+        }
+        if (idx === cpIndex + 1 && cp.status === 'locked') {
+          return { ...cp, status: 'unlocked' as const };
+        }
+        return cp;
+      });
+
+      const updatedGoal: GoalRecord = {
+        ...goal,
+        checkpoints: nextCheckpoints,
+        updatedAt: Date.now(),
+      };
+      await saveGoal(updatedGoal);
+      setGoal(updatedGoal);
+
+      const allBadges = await listBadges();
+      const targetBadge = allBadges.find(
+        (b) => b.goalId === goal.id && b.checkpointId === activeCp.id,
+      );
+      if (targetBadge) {
+        await saveBadge({
+          ...targetBadge,
+          unlocked: true,
+          unlockedAt: Date.now(),
+          score: finalPct,
+        });
+      }
+      await logActivity({ totalTestsPassed: 1 });
+      await refreshAll();
+    } else {
+      // Keep checkpoint incomplete (next stays locked!)
+      await logActivity();
+      await refreshAll();
     }
   }
 
-  function nextQuestion() {
-    if (qIdx < 9) {
-      setQIdx((i) => i + 1);
-      setPicked(null);
-      setReaction('"Take your time! Tap the card you think fits best."');
+  async function nextQuestion() {
+    if (qIdx < TOTAL_TEST_QUESTIONS - 1) {
+      const nextIdx = qIdx + 1;
+      setQIdx(nextIdx);
+      setProfPose('encouraging');
+      setProfText('"Take your time! Tap the card you think fits best."');
+      if (goal && activeCp) {
+        await saveCachedTest({
+          key: `${goal.id}:${activeCp.id}`,
+          goalId: goal.id,
+          checkpointId: activeCp.id,
+          questions,
+          currentIndex: nextIdx,
+          answers,
+          completed: false,
+          generatedAt: Date.now(),
+        });
+      }
     } else {
-      setResult({ passed: score >= 8, correct: score });
+      await finishAndGrade();
     }
   }
 
-  function resetQuiz() {
-    setQIdx(0);
-    setPicked(null);
-    setScore(0);
-    setReaction('"Take your time! Tap the card you think fits best."');
-    setResult(null);
+  async function retryWithFreshQuestions() {
+    if (!goal || !activeCp) return;
+    await loadOrGenerateTest(
+      goal,
+      activeCp.id,
+      true,
+      questions.map((q) => q.question),
+    );
   }
 
   return (
@@ -111,83 +337,104 @@ export function CheckpointTestPage() {
             </span>
           </Link>
 
-          {/* Progress as Pencil Dots (1 to 10) */}
+          {/* Progress as 10 Pencil Dots */}
           <div className="flex items-center gap-1.5" role="group" aria-label="10 question pencil progress">
-            {QUESTIONS.map((_, idx) => (
-              <span
-                key={idx}
-                className={
-                  idx <= qIdx
-                    ? 'w-3.5 h-3.5 rounded-full bg-primary'
-                    : 'w-3 h-3 rounded-full bg-outline-variant'
-                }
-              />
-            ))}
+            {Array.from({ length: TOTAL_TEST_QUESTIONS }).map((_, idx) => {
+              const ans = answers[idx];
+              const q = questions[idx];
+              let dotCls = 'w-3 h-3 rounded-full bg-outline-variant';
+              if (ans !== null && q) {
+                dotCls =
+                  ans === q.correctIndex
+                    ? 'w-3 h-3 rounded-full bg-secondary'
+                    : 'w-3 h-3 rounded-full bg-error';
+              } else if (idx === qIdx && !finished) {
+                dotCls = 'w-3.5 h-3.5 rounded-full bg-primary';
+              }
+              return <span key={idx} className={dotCls} />;
+            })}
           </div>
 
-          <div className="flex items-center gap-2">
-            <span
-              className="font-body text-label-md text-on-surface-variant tabular-nums"
-              data-design-text-token="label-md"
-            >
-              Question {qIdx + 1} of 10
-            </span>
-            <button
-              type="button"
-              onClick={() => setResult({ passed: true, correct: 9 })}
-              className="px-3 py-1 rounded-full bg-secondary-container text-on-secondary-container font-body text-label-sm"
-            >
-              Preview Pass
-            </button>
-            <button
-              type="button"
-              onClick={() => setResult({ passed: false, correct: 6 })}
-              className="px-3 py-1 rounded-full bg-error-container text-on-error-container font-body text-label-sm"
-            >
-              Preview Fail
-            </button>
-          </div>
+          <span
+            className="font-body text-label-md text-on-surface-variant tabular-nums"
+            data-design-text-token="label-md"
+          >
+            {finished ? 'Test Complete' : `Question ${qIdx + 1} of ${TOTAL_TEST_QUESTIONS}`}
+          </span>
         </div>
       </header>
 
       <main className="flex-1 max-w-4xl w-full mx-auto px-gutter-md md:px-gutter-lg py-gutter-xl flex flex-col justify-center gap-gutter-lg">
-        {!result ? (
+        {loading ? (
+          <section className="rounded-xl bg-surface-container-lowest border-2 border-outline-variant p-10 shadow-md flex flex-col items-center text-center gap-4">
+            <ProfessorLoom pose="thinking" size="lg" />
+            <h1 className="font-headline text-headline-md text-on-surface">
+              Writing 10 fair questions for {activeCp?.title ?? 'your checkpoint'}…
+            </h1>
+            <p className="font-body text-body-sm text-on-surface-variant">
+              Validating exact count (10) and single correct answers with Gemma 4.
+            </p>
+          </section>
+        ) : errorMsg ? (
+          <section className="rounded-xl bg-surface-container-lowest border-2 border-outline-variant p-10 shadow-md flex flex-col items-center text-center gap-4">
+            <ProfessorLoom pose="kind-sad" size="lg" />
+            <h1 className="font-headline text-headline-md text-on-surface">
+              Oops, could not load the test
+            </h1>
+            <p className="font-body text-body-md text-on-surface-variant max-w-md">{errorMsg}</p>
+            <button
+              type="button"
+              onClick={() => void retryWithFreshQuestions()}
+              className="px-6 py-3 rounded-full bg-primary text-on-primary font-body text-label-lg"
+            >
+              Try Again
+            </button>
+          </section>
+        ) : !finished && currentQuestion ? (
           <section className="rounded-xl bg-surface-container-lowest border-2 border-outline-variant p-6 sm:p-10 shadow-md flex flex-col gap-6">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <span
-                className="px-3.5 py-1 rounded-full bg-tertiary-container text-on-tertiary-container font-body text-label-sm"
-                data-design-text-token="label-sm"
-              >
-                Checkpoint 3 • Cellular Respiration
-              </span>
-              <span
-                className="font-chalk text-chalk-sm text-on-surface-variant"
-                data-design-text-token="chalk-sm"
-              >
-                Pass mark: 80% (8/10)
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="px-3.5 py-1 rounded-full bg-tertiary-container text-on-tertiary-container font-body text-label-sm">
+                  Checkpoint {activeCp?.order ?? 1} • {activeCp?.title}
+                </span>
+                {usingBackupSet && (
+                  <span className="px-3 py-1 rounded-full bg-butter-yellow text-on-butter-yellow font-body text-label-sm">
+                    Offline Backup Set
+                  </span>
+                )}
+              </div>
+              <span className="font-chalk text-chalk-sm text-on-surface-variant">
+                Pass mark: {PASS_MARK_PERCENT}% ({PASS_MARK_COUNT}/{TOTAL_TEST_QUESTIONS})
               </span>
             </div>
 
-            <h1
+            <motion.h1
+              key={`q-${qIdx}`}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
               className="font-headline text-headline-lg-mobile md:text-headline-md text-on-surface text-balance"
-              data-design-text-token="headline-md"
             >
-              {item.q}
-            </h1>
+              {qIdx + 1}. {currentQuestion.question}
+            </motion.h1>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {item.opts.map((opt, idx) => {
-                const isPicked = picked === idx;
-                const stateCls = isPicked
-                  ? idx === item.a
-                    ? 'bg-secondary-container border-secondary'
-                    : 'bg-error-container border-error'
-                  : 'bg-surface-container-low border-outline-variant hover:border-primary';
+              {currentQuestion.options.map((opt, idx) => {
+                const isPicked = currentAnswer === idx;
+                const isCorrect = idx === currentQuestion.correctIndex;
+                let stateCls =
+                  'bg-surface-container-low border-outline-variant hover:border-primary';
+                if (currentAnswer !== null) {
+                  if (isCorrect) stateCls = 'bg-secondary-container border-secondary';
+                  else if (isPicked) stateCls = 'bg-error-container border-error';
+                  else stateCls = 'bg-surface-container-low border-outline-variant opacity-65';
+                }
+
                 return (
                   <button
-                    key={opt}
+                    key={`${qIdx}-${idx}`}
                     type="button"
-                    onClick={() => pickOption(idx)}
+                    disabled={currentAnswer !== null}
+                    onClick={() => void pickOption(idx)}
                     className={`text-left p-5 rounded-lg border-2 active:scale-98 transition-transform transition-colors ${stateCls}`}
                   >
                     <span className="font-body text-label-sm text-on-surface-variant block mb-1">
@@ -201,26 +448,18 @@ export function CheckpointTestPage() {
 
             {/* Professor Loom Reaction Bar */}
             <div className="flex flex-wrap items-center justify-between gap-4 pt-4 border-t border-outline-variant">
-              <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-full bg-butter-yellow border border-outline-variant flex items-center justify-center shrink-0">
-                  <span className="material-symbols-outlined text-on-butter-yellow" aria-hidden="true">
-                    edit
-                  </span>
-                </div>
-                <p
-                  className="font-chalk text-chalk-md text-on-surface"
-                  data-design-text-token="chalk-md"
-                >
-                  {reaction}
-                </p>
+              <div className="flex items-center gap-3 max-w-lg">
+                <ProfessorLoom pose={profPose} size="sm" className="!w-14 !h-16 shrink-0" />
+                <p className="font-chalk text-chalk-md text-on-surface">{profText}</p>
               </div>
               <button
                 type="button"
-                onClick={nextQuestion}
-                className="inline-flex items-center gap-2 px-6 py-3 rounded-full bg-primary text-on-primary shadow-sm hover:opacity-95 active:scale-95 transition-transform"
+                disabled={currentAnswer === null}
+                onClick={() => void nextQuestion()}
+                className="inline-flex items-center gap-2 px-6 py-3 rounded-full bg-primary text-on-primary shadow-sm hover:opacity-95 disabled:opacity-50 active:scale-95 transition-transform"
               >
-                <span className="font-body text-label-lg" data-design-text-token="label-lg">
-                  {qIdx === 9 ? 'Finish Test' : 'Next Question'}
+                <span className="font-body text-label-lg">
+                  {qIdx === TOTAL_TEST_QUESTIONS - 1 ? 'Finish Test' : 'Next Question'}
                 </span>
                 <span className="material-symbols-outlined" aria-hidden="true">
                   arrow_forward
@@ -229,103 +468,69 @@ export function CheckpointTestPage() {
             </div>
           </section>
         ) : (
-          <section className="rounded-xl bg-surface-container-lowest border-2 border-outline-variant p-8 sm:p-10 shadow-md flex flex-col items-center text-center gap-6">
+          <section className="relative overflow-hidden rounded-xl bg-surface-container-lowest border-2 border-outline-variant p-8 sm:p-10 shadow-md flex flex-col items-center text-center gap-6">
+            {/* Confetti celebration on PASS (>= 8/10) */}
+            {passed && (
+              <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
+                {Array.from({ length: 18 }).map((_, i) => (
+                  <motion.span
+                    key={i}
+                    initial={{ y: -20, x: `${(i * 17) % 100}%`, opacity: 1, rotate: 0 }}
+                    animate={{ y: 420, rotate: 360, opacity: [1, 1, 0] }}
+                    transition={{ duration: 2.2 + (i % 4) * 0.4, delay: (i % 5) * 0.12, repeat: Infinity }}
+                    style={{
+                      position: 'absolute',
+                      top: 0,
+                      left: 0,
+                      width: 10,
+                      height: 10,
+                      borderRadius: i % 2 === 0 ? 999 : 2,
+                      backgroundColor: CONFETTI_COLORS[i % CONFETTI_COLORS.length],
+                    }}
+                  />
+                ))}
+              </div>
+            )}
+
             <div
               className={
-                result.passed
+                passed
                   ? 'px-4 py-1.5 rounded-full bg-secondary-container text-on-secondary-container font-body text-label-md'
                   : 'px-4 py-1.5 rounded-full bg-error-container text-on-error-container font-body text-label-md'
               }
             >
-              {result.passed ? 'Checkpoint Passed!' : 'Needs 80% to Pass'}
+              {passed ? 'Checkpoint Passed! Badge Unlocked' : 'Needs 80% (8/10) to Pass'}
             </div>
 
-            <svg
-              viewBox="0 0 140 160"
-              className={`w-36 h-40 ${result.passed ? 'anim-celebrate' : ''}`}
-              aria-hidden="true"
-            >
-              <path
-                d="M36 95 C36 76, 104 76, 104 95 L110 155 L30 155 Z"
-                fill="#6E7B68"
-                stroke="#143B3D"
-                strokeWidth="2.5"
-              />
-              <polygon
-                points="70,82 56,115 84,115"
-                fill="#FAF5EA"
-                stroke="#143B3D"
-                strokeWidth="2"
-              />
-              <circle cx="70" cy="48" r="28" fill="#F5D5B8" stroke="#143B3D" strokeWidth="2.5" />
-              <path
-                d="M40 42 C38 20, 56 12, 70 14 C84 12, 102 20, 100 42 C94 32, 84 30, 70 30 C56 30, 46 32, 40 42 Z"
-                fill="#FFFDF8"
-                stroke="#143B3D"
-                strokeWidth="2.5"
-              />
-              <circle cx="59" cy="48" r="3" fill="#143B3D" />
-              <circle cx="81" cy="48" r="3" fill="#143B3D" />
-              <circle
-                cx="59"
-                cy="48"
-                r="9"
-                fill="#DBEAF7"
-                fillOpacity="0.35"
-                stroke="#3E5D5F"
-                strokeWidth="1.8"
-              />
-              <circle
-                cx="81"
-                cy="48"
-                r="9"
-                fill="#DBEAF7"
-                fillOpacity="0.35"
-                stroke="#3E5D5F"
-                strokeWidth="1.8"
-              />
-              <path
-                d="M56 61 Q63 56 70 61 Q77 56 84 61 Q77 67 70 64 Q63 67 56 61 Z"
-                fill="#FFFDF8"
-                stroke="#143B3D"
-                strokeWidth="1.8"
-              />
-              <circle cx="20" cy="24" r="4" fill="#F3E3B4" />
-              <circle cx="122" cy="28" r="4" fill="#6B907E" />
-              <circle cx="110" cy="14" r="3.5" fill="#6C9BC2" />
-            </svg>
+            <ProfessorLoom pose={passed ? 'celebrating' : 'kind-sad'} size="lg" />
 
-            <h2
-              className="font-headline text-headline-lg text-on-surface"
-              data-design-text-token="headline-lg"
-            >
-              {result.passed
-                ? `Splendid work! You scored ${result.correct * 10}% (${result.correct}/10)`
-                : `Almost there! You scored ${result.correct * 10}% (${result.correct}/10)`}
+            <h2 className="font-headline text-headline-lg text-on-surface">
+              {passed
+                ? `Splendid work! You scored ${scorePct}% (${correctCount}/10)`
+                : `Almost there! You scored ${scorePct}% (${correctCount}/10)`}
             </h2>
 
-            <p
-              className="font-body text-body-lg text-on-surface-variant max-w-prose"
-              data-design-text-token="body-lg"
-            >
-              {result.passed
-                ? 'Professor Loom tossed his chalk in celebration! You unlocked the Cellular Respiration badge and opened Checkpoint 4.'
-                : '"Don\'t worry at all," says Professor Loom kindly. "Review the animated board once more and give it another go!"'}
+            <p className="font-body text-body-lg text-on-surface-variant max-w-prose">
+              {passed
+                ? `Professor Loom tossed his chalk in celebration! You unlocked the "${activeCp?.title}" badge and opened the next checkpoint.`
+                : '"Don\'t worry at all," says Professor Loom kindly. Review the explanations below, then retry with freshly generated questions!'}
             </p>
 
             <div className="grid grid-cols-3 gap-4 w-full max-w-md">
               <div className="rounded-lg bg-surface-container-low p-4 border border-outline-variant">
                 <span className="font-body text-label-sm text-on-surface-variant block">Score</span>
                 <span className="font-headline text-headline-md text-on-surface tabular-nums">
-                  {result.correct * 10}%
+                  {scorePct}%
                 </span>
               </div>
               <div className="rounded-lg bg-surface-container-low p-4 border border-outline-variant">
-                <span className="font-body text-label-sm text-on-surface-variant block">
-                  Correct
-                </span>
-                <span className="font-headline text-headline-md text-secondary tabular-nums">
-                  {result.correct} / 10
+                <span className="font-body text-label-sm text-on-surface-variant block">Correct</span>
+                <span
+                  className={`font-headline text-headline-md tabular-nums ${
+                    passed ? 'text-secondary' : 'text-error'
+                  }`}
+                >
+                  {correctCount} / 10
                 </span>
               </div>
               <div className="rounded-lg bg-surface-container-low p-4 border border-outline-variant">
@@ -338,8 +543,35 @@ export function CheckpointTestPage() {
               </div>
             </div>
 
+            {/* Explanations Review (especially helpful on fail) */}
+            <div className="w-full text-left flex flex-col gap-2 max-h-60 overflow-y-auto pr-1 border-t border-outline-variant pt-4">
+              <span className="font-headline text-headline-sm text-on-surface">
+                Answer Review &amp; Explanations
+              </span>
+              {questions.map((q, i) => {
+                const isRight = answers[i] === q.correctIndex;
+                return (
+                  <div
+                    key={i}
+                    className={`rounded-lg p-3 border text-sm font-body ${
+                      isRight
+                        ? 'bg-secondary-container/40 border-secondary/40 text-on-surface'
+                        : 'bg-error-container/60 border-error/40 text-on-error-container'
+                    }`}
+                  >
+                    <p className="font-bold">
+                      {isRight ? '✓' : '✗'} {i + 1}. {q.question}
+                    </p>
+                    <p className="mt-0.5">
+                      Correct: <strong>{q.options[q.correctIndex]}</strong> — {q.explanation}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+
             <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-              {result.passed && (
+              {passed && (
                 <Link
                   to="/trophies"
                   className="inline-flex items-center gap-2 px-6 py-3.5 rounded-full bg-primary text-on-primary shadow-sm hover:opacity-95"
@@ -347,23 +579,25 @@ export function CheckpointTestPage() {
                   <span className="material-symbols-outlined" aria-hidden="true">
                     emoji_events
                   </span>
-                  <span className="font-body text-label-lg" data-design-text-token="label-lg">
-                    View Unlocked Badge
-                  </span>
+                  <span className="font-body text-label-lg">View Unlocked Badge</span>
                 </Link>
               )}
               <button
                 type="button"
-                onClick={resetQuiz}
+                onClick={() => void retryWithFreshQuestions()}
                 className="inline-flex items-center gap-2 px-6 py-3.5 rounded-full bg-secondary-container text-on-secondary-container border border-outline-variant hover:bg-secondary hover:text-on-secondary transition-colors"
               >
                 <span className="material-symbols-outlined" aria-hidden="true">
                   refresh
                 </span>
-                <span className="font-body text-label-lg" data-design-text-token="label-lg">
-                  Retry Test
-                </span>
+                <span className="font-body text-label-lg">Retry with Fresh Questions</span>
               </button>
+              <Link
+                to="/goals"
+                className="inline-flex items-center gap-2 px-5 py-3.5 rounded-full bg-surface-container-low text-on-surface border border-outline-variant hover:bg-surface-container"
+              >
+                Back to Hallway
+              </Link>
             </div>
           </section>
         )}
