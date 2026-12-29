@@ -1,0 +1,281 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+  --loom-primary: #004c4f;
+  --loom-on-primary: #ffffff;
+  --loom-primary-container: #d2eff0;
+  --loom-on-primary-container: #003739;
+  --loom-secondary: #426655;
+  --loom-on-secondary: #ffffff;
+  --loom-secondary-container: #d7ede0;
+  --loom-on-secondary-container: #1a3b2b;
+  --loom-tertiary: #316387;
+  --loom-on-tertiary: #ffffff;
+  --loom-tertiary-container: #dbeaf7;
+  --loom-on-tertiary-container: #0d3552;
+  --loom-butter-yellow: #f3e3b4;
+  --loom-on-butter-yellow: #3b2f0e;
+  --loom-chalkboard: #2c4a3e;
+  --loom-on-chalkboard: #faf5ea;
+  --loom-wood-desk: #d9bc94;
+  --loom-on-wood-desk: #3a2714;
+  --loom-background: #faf5ea;
+  --loom-surface: #faf5ea;
+  --loom-surface-lowest: #fffdf8;
+  --loom-surface-low: #f5efe2;
+  --loom-surface-container: #ede6d6;
+  --loom-surface-high: #e4dcc9;
+  --loom-on-surface: #143b3d;
+  --loom-on-surface-variant: #3e5d5f;
+  --loom-outline: #6e8586;
+  --loom-outline-variant: #c9d3d0;
+  --loom-error: #b33a3a;
+  --loom-on-error: #ffffff;
+  --loom-error-container: #fbe4e4;
+  --loom-on-error-container: #691919;
+  --loom-shadow-warm: 0 6px 20px -4px rgba(20, 59, 61, 0.08);
+}
+
+html,
+body {
+  background-color: #faf5ea;
+  color: #143b3d;
+  margin: 0;
+  padding: 0;
+}
+
+.material-symbols-outlined {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  line-height: 1 !important;
+  box-sizing: content-box;
+  overflow: hidden;
+  white-space: nowrap;
+  direction: ltr;
+  vertical-align: middle;
+  font-family: 'Material Symbols Outlined';
+  font-weight: normal;
+  font-style: normal;
+  font-size: 24px;
+  letter-spacing: normal;
+  text-transform: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Override icon font sizing when Tailwind text-* utilities are applied */
+.material-symbols-outlined.text-body-sm {
+  font-size: 14px;
+}
+.material-symbols-outlined.text-body-md {
+  font-size: 16px;
+}
+.material-symbols-outlined.text-body-lg {
+  font-size: 18px;
+}
+.material-symbols-outlined.text-headline-md {
+  font-size: 24px;
+}
+.material-symbols-outlined.text-headline-lg {
+  font-size: 32px;
+}
+
+.paper-dots {
+  background-image: radial-gradient(#c9d3d0 1.2px, transparent 1.2px);
+  background-size: 22px 22px;
+}
+
+.lined-paper {
+  background-image: repeating-linear-gradient(
+    transparent,
+    transparent 31px,
+    #dbeaf7 31px,
+    #dbeaf7 32px
+  );
+  line-height: 32px;
+}
+
+@keyframes profWave {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  25% {
+    transform: rotate(-14deg);
+  }
+  50% {
+    transform: rotate(8deg);
+  }
+  75% {
+    transform: rotate(-10deg);
+  }
+}
+
+@keyframes profFloat {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes doodleBounce {
+  0%,
+  100% {
+    transform: translateY(0) rotate(-3deg);
+  }
+  50% {
+    transform: translateY(-5px) rotate(3deg);
+  }
+}
+
+@keyframes glassesGlow {
+  0%,
+  100% {
+    fill-opacity: 0.3;
+    filter: drop-shadow(0 0 0px #f3e3b4);
+  }
+  50% {
+    fill-opacity: 0.85;
+    filter: drop-shadow(0 0 6px #f3e3b4);
+  }
+}
+
+@keyframes chinScratch {
+  0%,
+  100% {
+    transform: translateY(0px) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-3px) rotate(5deg);
+  }
+}
+
+@keyframes pointerMove {
+  0%,
+  100% {
+    transform: rotate(0deg) translateY(0px);
+  }
+  50% {
+    transform: rotate(-10deg) translateY(-4px);
+  }
+}
+
+@keyframes sunPulse {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.08);
+  }
+}
+
+@keyframes markerBob {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes celebrateJump {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-8px) scale(1.04);
+  }
+}
+
+@keyframes badgeWiggle {
+  0%,
+  100% {
+    transform: rotate(0deg) scale(1);
+  }
+  25% {
+    transform: rotate(-6deg) scale(1.06);
+  }
+  75% {
+    transform: rotate(6deg) scale(1.06);
+  }
+}
+
+@keyframes sleepyNod {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  50% {
+    transform: rotate(4deg);
+  }
+}
+
+.anim-wave {
+  transform-box: fill-box;
+  transform-origin: 20% 80%;
+  animation: profWave 2.2s ease-in-out infinite;
+}
+.anim-float {
+  animation: profFloat 3.4s ease-in-out infinite;
+}
+.anim-doodle {
+  animation: doodleBounce 4s ease-in-out infinite;
+}
+.anim-glasses {
+  animation: glassesGlow 1.5s ease-in-out infinite;
+}
+.anim-chin {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: chinScratch 1.4s ease-in-out infinite;
+}
+.anim-pointer {
+  transform-box: fill-box;
+  transform-origin: left center;
+  animation: pointerMove 1.8s ease-in-out infinite;
+}
+.anim-sun {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: sunPulse 2.4s ease-in-out infinite;
+}
+.anim-bob {
+  animation: markerBob 2s ease-in-out infinite;
+}
+.anim-celebrate {
+  animation: celebrateJump 0.9s ease-in-out infinite;
+}
+.anim-sleepy {
+  transform-box: fill-box;
+  transform-origin: bottom center;
+  animation: sleepyNod 3.5s ease-in-out infinite;
+}
+.trophy-badge:hover {
+  animation: badgeWiggle 0.55s ease-in-out;
+}
+
+/* Explicit support for reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  .anim-wave,
+  .anim-float,
+  .anim-doodle,
+  .anim-glasses,
+  .anim-chin,
+  .anim-pointer,
+  .anim-sun,
+  .anim-bob,
+  .anim-celebrate,
+  .anim-sleepy,
+  .trophy-badge:hover {
+    animation: none !important;
+  }
+}

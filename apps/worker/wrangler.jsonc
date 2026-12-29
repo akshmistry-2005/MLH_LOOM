@@ -1,0 +1,8 @@
+{
+  "name": "loom-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-02-01",
+  "vars": {
+    "ALLOWED_ORIGIN": "http://localhost:5173"
+  }
+}
