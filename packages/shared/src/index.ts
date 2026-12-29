@@ -31,28 +31,7 @@ export const SceneTemplateTypeSchema = z.enum([
 ]);
 export type SceneTemplateType = z.infer<typeof SceneTemplateTypeSchema>;
 
-export const GemmaPartSchema = z.union([
-  z.object({
-    type: z.literal('text'),
-    text: z.string(),
-  }),
-  z.object({
-    type: z.literal('image'),
-    mimeType: z.string(),
-    data: z.string(), // base64 without data: prefix
-  }),
-]);
-export type GemmaPart = z.infer<typeof GemmaPartSchema>;
-
-export const GemmaRequestSchema = z.object({
-  task: z.string().min(1),
-  systemPrompt: z.string().optional(),
-  parts: z.array(GemmaPartSchema).min(1),
-  responseSchemaName: z.string().optional(),
-  tools: z.array(z.record(z.unknown())).optional(),
-  thinking: z.boolean().optional(),
-});
-export type GemmaRequest = z.infer<typeof GemmaRequestSchema>;
+export * from './gemma';
 
 /**
  * Palette tokens from Stitch project 15937979491095774562
