@@ -4,16 +4,22 @@ import {
   StoryboardSchema,
   filterFaithfulConceptGraph,
   type ConceptGraph,
+  type Scene,
   type Storyboard,
 } from '@loom/shared';
 import { callGemmaJson } from './gemmaClient';
 import type { DownscaledImageResult } from './imageUtils';
+import type { CapturedSceneImage } from './sceneCapture';
+import { runSelfCheckBatch, type CritiqueLogEntry } from './selfCheck';
 
 export interface PipelineProgress {
-  stage: 'ocr' | 'concept_graph' | 'storyboard' | 'done';
+  stage: 'ocr' | 'concept_graph' | 'storyboard' | 'checking' | 'done';
   message: string;
-  completedStepIndex: number; // 0..3 for the 4 UI steps
+  completedStepIndex: number; // 0..4 for the 4 UI steps
   rejectedQuotes?: number;
+  fixedIssues?: number;
+  checkedScenes?: number;
+  totalScenes?: number;
 }
 
 export interface GeneratedLessonResult {
@@ -21,6 +27,8 @@ export interface GeneratedLessonResult {
   language: string;
   conceptGraph: ConceptGraph;
   storyboard: Storyboard;
+  critiqueLogs: CritiqueLogEntry[];
+  totalIssuesFixed: number;
   rejectedNodes: number;
   rejectedEdges: number;
   model: string;
@@ -106,6 +114,8 @@ export async function generateLessonFromInput(params: {
   sourceText: string;
   language: string;
   image?: DownscaledImageResult | null;
+  captureScene?: (scene: Scene) => Promise<CapturedSceneImage>;
+  onSceneReady?: (index: number, scene: Scene, log: CritiqueLogEntry) => void;
   onProgress?: (p: PipelineProgress) => void;
 }): Promise<GeneratedLessonResult> {
   let totalLatencyMs = 0;
@@ -183,18 +193,64 @@ export async function generateLessonFromInput(params: {
   });
   totalLatencyMs += storyRes.latencyMs;
 
+  // Step 4: Self-correction & faithfulness loop (parallel with concurrency limit 2)
+  params.onProgress?.({
+    stage: 'checking',
+    message: 'Checking facts & layout on each scene…',
+    completedStepIndex: 3,
+    rejectedQuotes: filtered.rejectedNodes + filtered.rejectedEdges,
+    fixedIssues: 0,
+    checkedScenes: 0,
+    totalScenes: storyRes.data.scenes.length,
+  });
+
+  let checkedCount = 0;
+  let runningFixed = 0;
+  const checkResult = await runSelfCheckBatch({
+    scenes: storyRes.data.scenes,
+    sourceText: combinedText,
+    captureScene: params.captureScene,
+    concurrency: 2,
+    onSceneVerified: (index, scene, log) => {
+      checkedCount++;
+      runningFixed += log.totalIssuesFixed;
+      params.onSceneReady?.(index, scene, log);
+      params.onProgress?.({
+        stage: 'checking',
+        message: `Checked ${checkedCount}/${storyRes.data.scenes.length} scenes…`,
+        completedStepIndex: 3,
+        rejectedQuotes: filtered.rejectedNodes + filtered.rejectedEdges,
+        fixedIssues: runningFixed,
+        checkedScenes: checkedCount,
+        totalScenes: storyRes.data.scenes.length,
+      });
+    },
+  });
+
+  const finalStoryboard: Storyboard = {
+    scenes: checkResult.scenes,
+  };
+
   params.onProgress?.({
     stage: 'done',
-    message: 'All scenes drawn on the chalkboard!',
+    message:
+      checkResult.totalIssuesFixed > 0
+        ? `Ready! Caught & fixed ${checkResult.totalIssuesFixed} issue(s).`
+        : 'All scenes passed checks cleanly!',
     completedStepIndex: 4,
     rejectedQuotes: filtered.rejectedNodes + filtered.rejectedEdges,
+    fixedIssues: checkResult.totalIssuesFixed,
+    checkedScenes: checkResult.scenes.length,
+    totalScenes: checkResult.scenes.length,
   });
 
   return {
     sourceText: combinedText,
     language: params.language,
     conceptGraph,
-    storyboard: storyRes.data,
+    storyboard: finalStoryboard,
+    critiqueLogs: checkResult.logs,
+    totalIssuesFixed: checkResult.totalIssuesFixed,
     rejectedNodes: filtered.rejectedNodes,
     rejectedEdges: filtered.rejectedEdges,
     model: storyRes.model,

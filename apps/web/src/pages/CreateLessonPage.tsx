@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import type { ProfessorPose } from '@loom/shared';
 import { ClassroomHeader } from '../components/ClassroomHeader';
+import { useOffscreenSceneCapture } from '../components/OffscreenSceneRenderer';
 import { ProfessorLoom } from '../components/ProfessorLoom';
 import { useClassroom } from '../context/ClassroomContext';
 import { LoomApiError } from '../lib/gemmaClient';
@@ -27,6 +28,7 @@ const STEPS = [
 export function CreateLessonPage() {
   const navigate = useNavigate();
   const { settings, updateSettings, saveLessonRecord, logActivity } = useClassroom();
+  const { captureScene, OffscreenHost } = useOffscreenSceneCapture();
 
   const [text, setText] = useState('');
   const [language, setLanguage] = useState(settings.preferredLanguage || 'English');
@@ -38,6 +40,8 @@ export function CreateLessonPage() {
   const [thought, setThought] = useState('"Drop in a paragraph and I\'ll sketch the scenes!"');
   const [busy, setBusy] = useState(false);
   const [doneSteps, setDoneSteps] = useState(0);
+  const [fixedIssuesCount, setFixedIssuesCount] = useState(0);
+  const [firstSceneReady, setFirstSceneReady] = useState(false);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [savedLessonId, setSavedLessonId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -88,28 +92,38 @@ export function CreateLessonPage() {
 
     setBusy(true);
     setDoneSteps(0);
+    setFixedIssuesCount(0);
+    setFirstSceneReady(false);
     setPose('thinking');
     setSpeechTone('info');
     setThought(`"Hmm… crafting your ${language} animated lesson!"`);
 
     try {
+      const streamId = `lesson_${Date.now()}`;
       const result = await generateLessonFromInput({
         sourceText: text,
         language,
         image,
+        captureScene,
+        onSceneReady: (index) => {
+          if (index === 0) setFirstSceneReady(true);
+        },
         onProgress: (p) => {
           setDoneSteps(p.completedStepIndex);
           setThought(`"${p.message}"`);
+          if (p.fixedIssues !== undefined) setFixedIssuesCount(p.fixedIssues);
           if (p.rejectedQuotes && p.rejectedQuotes > 0) {
             setStatusNote(`Removed ${p.rejectedQuotes} unquoted claim(s) for faithfulness.`);
           }
           if (p.stage === 'storyboard') {
             setPose('writing');
+          } else if (p.stage === 'checking') {
+            setPose('thinking');
           }
         },
       });
 
-      const id = `lesson_${Date.now()}`;
+      const id = streamId;
       const now = Date.now();
       await saveLessonRecord({
         id,
@@ -124,16 +138,20 @@ export function CreateLessonPage() {
         updatedAt: now,
         conceptGraph: result.conceptGraph,
         storyboard: result.storyboard,
+        critiqueLog: result.critiqueLogs,
       });
 
       await logActivity({ totalLessonsCreated: 1 });
       setText(result.sourceText);
       setDoneSteps(4);
+      setFixedIssuesCount(result.totalIssuesFixed);
       setSavedLessonId(id);
       setPose('celebrating');
       setSpeechTone('success');
       setThought(
-        `"Ready! I drew ${result.storyboard.scenes.length} animated scenes in ${result.language}!"`,
+        result.totalIssuesFixed > 0
+          ? `"Ready! Fixed ${result.totalIssuesFixed} issue(s) across ${result.storyboard.scenes.length} scenes!"`
+          : `"Ready! I drew ${result.storyboard.scenes.length} checked scenes in ${result.language}!"`,
       );
       window.setTimeout(() => navigate(`/lesson/${id}`), 550);
     } catch (err) {
@@ -154,6 +172,7 @@ export function CreateLessonPage() {
 
   return (
     <div className="min-h-screen flex flex-col paper-dots">
+      {OffscreenHost}
       <ClassroomHeader activeNav="board" />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-gutter-md md:px-gutter-lg py-gutter-lg flex flex-col gap-gutter-lg">
@@ -399,11 +418,26 @@ export function CreateLessonPage() {
               speechTone={speechTone}
             />
 
-            {statusNote && (
-              <span className="px-3 py-1 rounded-full bg-secondary-container text-on-secondary-container font-body text-label-sm">
-                {statusNote}
-              </span>
-            )}
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {fixedIssuesCount > 0 && (
+                <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-butter-yellow text-on-butter-yellow border border-outline-variant font-body text-label-sm">
+                  <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
+                    build
+                  </span>
+                  fixed {fixedIssuesCount} {fixedIssuesCount === 1 ? 'issue' : 'issues'}
+                </span>
+              )}
+              {firstSceneReady && busy && (
+                <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-secondary-container text-on-secondary-container font-body text-label-sm">
+                  Scene 1 passed ✓
+                </span>
+              )}
+              {statusNote && (
+                <span className="px-3 py-1 rounded-full bg-secondary-container text-on-secondary-container font-body text-label-sm">
+                  {statusNote}
+                </span>
+              )}
+            </div>
 
             <div className="w-full flex flex-col gap-2.5">
               {STEPS.map((step, idx) => {

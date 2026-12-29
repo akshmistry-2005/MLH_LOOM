@@ -7,15 +7,23 @@ import {
   type Storyboard,
 } from '@loom/shared';
 import { ClassroomHeader } from '../components/ClassroomHeader';
+import { CritiqueDrawer } from '../components/CritiqueDrawer';
+import { useOffscreenSceneCapture } from '../components/OffscreenSceneRenderer';
 import { ProfessorLoom } from '../components/ProfessorLoom';
 import { ScenePlayer } from '../components/ScenePlayer';
 import { useClassroom } from '../context/ClassroomContext';
 import {
   DEMO_CONCEPT_GRAPH,
+  DEMO_LESSON_SOURCE,
   DEMO_LESSON_SUBJECT,
   DEMO_LESSON_TITLE,
   DEMO_STORYBOARD,
 } from '../lib/demoLesson';
+import {
+  critiqueAndFixScene,
+  runSelfCheckBatch,
+  type CritiqueLogEntry,
+} from '../lib/selfCheck';
 import {
   getAvailableVoices,
   speakSceneNarration,
@@ -26,7 +34,8 @@ const SPEEDS = [0.75, 1.0, 1.25, 1.5];
 
 export function LessonStagePage() {
   const { id } = useParams();
-  const { lessons, settings, updateSettings } = useClassroom();
+  const { lessons, settings, updateSettings, saveLessonRecord } = useClassroom();
+  const { captureScene, OffscreenHost } = useOffscreenSceneCapture();
 
   // Resolve lesson from IndexedDB if id matches (and has a storyboard), otherwise play rich built-in demo lesson
   const activeLesson = useMemo(() => {
@@ -34,24 +43,44 @@ export function LessonStagePage() {
       const found = lessons.find((l) => l.id === id);
       if (found && found.storyboard) {
         return {
+          record: found,
           title: found.title,
           subject: found.subject || 'Lesson',
+          sourceText: found.sourceText,
           language: found.language || settings.preferredLanguage || 'English',
           conceptGraph: (found.conceptGraph as ConceptGraph | undefined) ?? DEMO_CONCEPT_GRAPH,
           storyboard: found.storyboard as Storyboard,
+          critiqueLog: (found.critiqueLog as CritiqueLogEntry[] | undefined) ?? [],
         };
       }
     }
     return {
+      record: undefined,
       title: DEMO_LESSON_TITLE,
       subject: DEMO_LESSON_SUBJECT,
+      sourceText: DEMO_LESSON_SOURCE,
       language: settings.preferredLanguage || 'English',
       conceptGraph: DEMO_CONCEPT_GRAPH,
       storyboard: DEMO_STORYBOARD,
+      critiqueLog: [] as CritiqueLogEntry[],
     };
   }, [id, lessons, settings.preferredLanguage]);
 
-  const scenes = activeLesson.storyboard.scenes;
+  const [scenesState, setScenesState] = useState(activeLesson.storyboard.scenes);
+  const [critiqueLogs, setCritiqueLogs] = useState<CritiqueLogEntry[]>(activeLesson.critiqueLog);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [checkingFacts, setCheckingFacts] = useState(false);
+
+  useEffect(() => {
+    setScenesState(activeLesson.storyboard.scenes);
+    setCritiqueLogs(activeLesson.critiqueLog);
+  }, [activeLesson.storyboard.scenes, activeLesson.critiqueLog]);
+
+  const scenes = scenesState;
+  const totalFixedIssues = useMemo(
+    () => critiqueLogs.reduce((sum, l) => sum + (l?.totalIssuesFixed ?? 0), 0),
+    [critiqueLogs],
+  );
   const [sceneIdx, setSceneIdx] = useState(0);
   const [stepIdx, setStepIdx] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -181,8 +210,83 @@ export function LessonStagePage() {
     }
   }
 
+  async function handleRunSelfCheck() {
+    setCheckingFacts(true);
+    try {
+      const result = await runSelfCheckBatch({
+        scenes: scenesState,
+        sourceText: activeLesson.sourceText,
+        captureScene,
+        concurrency: 2,
+      });
+      setScenesState(result.scenes);
+      setCritiqueLogs(result.logs);
+      if (activeLesson.record) {
+        await saveLessonRecord({
+          ...activeLesson.record,
+          storyboard: { scenes: result.scenes },
+          critiqueLog: result.logs,
+          updatedAt: Date.now(),
+        });
+      }
+    } finally {
+      setCheckingFacts(false);
+    }
+  }
+
+  async function handleDemoInjectUnfaithfulAndCheck() {
+    setCheckingFacts(true);
+    try {
+      // Inject an intentionally unsupported claim + overlapping node into the current scene
+      const target = scenesState[Math.min(sceneIdx, scenesState.length - 1)];
+      const dirtyScene = {
+        ...target,
+        elements: [
+          ...target.elements.filter((el) => el.id !== 'demo_unfaithful_flaw'),
+          {
+            id: 'demo_unfaithful_flaw',
+            kind: 'card' as const,
+            text: 'Mars rockets run on chlorophyll fuel',
+            x: target.elements[0]?.x ?? 22,
+            y: target.elements[0]?.y ?? 50,
+            width: 24,
+            height: 18,
+            tone: 'error' as const,
+            sourceQuote: '',
+          },
+        ],
+      };
+
+      const res = await critiqueAndFixScene({
+        scene: dirtyScene,
+        sceneIndex: sceneIdx,
+        sourceText: activeLesson.sourceText,
+        captureScene,
+        maxIterations: 1,
+      });
+
+      const updatedScenes = scenesState.map((s, i) => (i === sceneIdx ? res.scene : s));
+      setScenesState(updatedScenes);
+      setCritiqueLogs((prev) => {
+        const next = prev.filter((l) => l.sceneId !== res.log.sceneId);
+        return [res.log, ...next];
+      });
+    } finally {
+      setCheckingFacts(false);
+    }
+  }
+
   return (
     <div className="min-h-screen flex flex-col">
+      {OffscreenHost}
+      <CritiqueDrawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        logs={critiqueLogs}
+        checking={checkingFacts}
+        onRunCheck={() => void handleRunSelfCheck()}
+        onDemoInjectAndCheck={() => void handleDemoInjectUnfaithfulAndCheck()}
+      />
       <ClassroomHeader activeNav="board" />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-gutter-md md:px-gutter-lg py-gutter-lg flex flex-col gap-gutter-lg">
@@ -204,6 +308,23 @@ export function LessonStagePage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(true)}
+              className={
+                totalFixedIssues > 0
+                  ? 'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-butter-yellow text-on-butter-yellow border border-outline-variant font-body text-label-sm hover:opacity-90'
+                  : 'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-secondary-container text-on-secondary-container border border-secondary/40 font-body text-label-sm hover:opacity-90'
+              }
+            >
+              <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                verified
+              </span>
+              {totalFixedIssues > 0
+                ? `Fixed ${totalFixedIssues} ${totalFixedIssues === 1 ? 'issue' : 'issues'}`
+                : 'How I checked this'}
+            </button>
+
             {voices.length > 0 && (
               <select
                 value={voiceUri}
