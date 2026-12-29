@@ -8,6 +8,7 @@ import { CheckpointTestPage } from './pages/CheckpointTestPage';
 import { TrophyShelfPage } from './pages/TrophyShelfPage';
 import { FocusModePage } from './pages/FocusModePage';
 import { GemmaTestPage } from './pages/GemmaTestPage';
+import { MascotShowcasePage } from './pages/MascotShowcasePage';
 
 export function App() {
   return (
@@ -24,6 +25,7 @@ export function App() {
       <Route path="/trophies" element={<TrophyShelfPage />} />
       <Route path="/focus" element={<FocusModePage />} />
       <Route path="/dev/gemma-test" element={<GemmaTestPage />} />
+      <Route path="/dev/mascot" element={<MascotShowcasePage />} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );

@@ -1,6 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { GemmaImageOcrOutputSchema, type ProfessorPose } from '@loom/shared';
 import { ClassroomHeader } from '../components/ClassroomHeader';
+import { ProfessorLoom } from '../components/ProfessorLoom';
+import { useClassroom } from '../context/ClassroomContext';
+import { LoomApiError, callGemmaJson } from '../lib/gemmaClient';
+import {
+  downscaleImageFile,
+  type DownscaledImageResult,
+} from '../lib/imageUtils';
 
 const SAMPLES = {
   photosynthesis:
@@ -17,47 +25,140 @@ const STEPS = [
 ];
 
 export function CreateLessonPage() {
+  const { settings, updateSettings, saveLessonRecord, logActivity } = useClassroom();
+
   const [text, setText] = useState('');
-  const [language, setLanguage] = useState('English');
-  const [photoTitle, setPhotoTitle] = useState('Drag a textbook photo here');
-  const [photoSub, setPhotoSub] = useState('Or click to attach a sample page (JPG, PNG)');
-  const [thinking, setThinking] = useState(false);
-  const [doneSteps, setDoneSteps] = useState(0);
-  const [ready, setReady] = useState(false);
+  const [language, setLanguage] = useState(settings.preferredLanguage || 'English');
+  const [image, setImage] = useState<DownscaledImageResult | null>(null);
+  const [dragActive, setDragActive] = useState(false);
+
+  const [pose, setPose] = useState<ProfessorPose>('thinking');
+  const [speechTone, setSpeechTone] = useState<'default' | 'info' | 'success' | 'warning' | 'error'>('info');
   const [thought, setThought] = useState('"Drop in a paragraph and I\'ll sketch the scenes!"');
-  const timerRef = useRef<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [doneSteps, setDoneSteps] = useState(0);
+  const [savedLessonId, setSavedLessonId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  useEffect(() => {
-    return () => {
-      if (timerRef.current !== null) window.clearInterval(timerRef.current);
-    };
-  }, []);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  function simulatePhoto() {
-    setPhotoTitle('Attached: Biology_Ch4_Page12.jpg');
-    setPhotoSub('Textbook diagram detected • Ready to animate');
+  async function processFile(file: File) {
+    setErrorMsg(null);
+    setSavedLessonId(null);
+    try {
+      const resized = await downscaleImageFile(file, 1600);
+      setImage(resized);
+      setPose('encouraging');
+      setSpeechTone('success');
+      setThought(`"Lovely photo! Ready to read it in ${language}."`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not read that image.';
+      setErrorMsg(msg);
+      setPose('kind-sad');
+      setSpeechTone('error');
+      setThought('"Oops, I could not open that photo. Try a JPG, PNG, or WebP!"');
+    }
   }
 
-  function startGeneration() {
-    if (timerRef.current !== null) window.clearInterval(timerRef.current);
-    setThinking(true);
-    setReady(false);
-    setDoneSteps(0);
-    setThought(`"Hmm... crafting your ${language} lesson!"`);
+  function handleLanguageChange(nextLang: string) {
+    setLanguage(nextLang);
+    void updateSettings({ preferredLanguage: nextLang });
+  }
 
-    let idx = 0;
-    timerRef.current = window.setInterval(() => {
-      if (idx < STEPS.length) {
-        idx += 1;
-        setDoneSteps(idx);
-      } else {
-        if (timerRef.current !== null) window.clearInterval(timerRef.current);
-        timerRef.current = null;
-        setThinking(false);
-        setReady(true);
-        setThought('"All done! Your animated board is ready!"');
+  function handleDrop(e: React.DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    setDragActive(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) void processFile(file);
+  }
+
+  async function handleSaveAndPrepare() {
+    setErrorMsg(null);
+    setSavedLessonId(null);
+
+    if (!text.trim() && !image) {
+      setPose('encouraging');
+      setSpeechTone('warning');
+      setThought('"Paste a paragraph or drop a photo first — I am ready!"');
+      return;
+    }
+
+    setBusy(true);
+    setDoneSteps(0);
+    setPose('thinking');
+    setSpeechTone('info');
+    setThought(`"Hmm… reading your ${language} study material!"`);
+
+    try {
+      let combinedText = text.trim();
+      let detectedSubject = 'General';
+      let draftTitle = combinedText
+        ? combinedText.split(/[.!?\n]/)[0].slice(0, 48).trim()
+        : 'Scanned Textbook Page';
+
+      // Step 1: If a photo was attached, perform real Gemma 4 OCR right now
+      if (image) {
+        const ocr = await callGemmaJson({
+          task: 'create_lesson_ocr',
+          systemPrompt:
+            'You are Professor Loom performing accurate OCR on a textbook photo. Read the text visible in the image and return JSON with exact keys: detectedLanguage (string), subject (string), extractedText (string), shortSummary (string).',
+          parts: [
+            { type: 'image', mimeType: image.mimeType, data: image.data },
+            { type: 'text', text: 'Extract the textbook text accurately.' },
+          ],
+          schema: GemmaImageOcrOutputSchema,
+          responseSchemaName: 'GemmaImageOcrOutput',
+        });
+
+        detectedSubject = ocr.data.subject;
+        combinedText = combinedText
+          ? `${combinedText}\n\n${ocr.data.extractedText}`
+          : ocr.data.extractedText;
+        setText(combinedText);
+        if (!draftTitle || draftTitle === 'Scanned Textbook Page') {
+          draftTitle = ocr.data.extractedText.split(/[.!?\n]/)[0].slice(0, 48).trim();
+        }
       }
-    }, 650);
+
+      setDoneSteps(1);
+
+      const id = `lesson_${Date.now()}`;
+      const now = Date.now();
+      await saveLessonRecord({
+        id,
+        title: draftTitle || 'New Lesson',
+        subject: detectedSubject,
+        sourceText: combinedText,
+        language,
+        imagePreviewDataUrl: image?.previewDataUrl,
+        imageMimeType: image?.mimeType,
+        imageBase64: image?.data,
+        status: 'draft',
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      await logActivity({ totalLessonsCreated: 1 });
+      setSavedLessonId(id);
+      setPose('celebrating');
+      setSpeechTone('success');
+      setThought(
+        '"Saved on your desk! Full animated scenes connect in Phase 4!"',
+      );
+    } catch (err) {
+      const msg =
+        err instanceof LoomApiError
+          ? err.professorMessage
+          : err instanceof Error
+            ? err.message
+            : 'Something unexpected happened.';
+      setErrorMsg(msg);
+      setPose('kind-sad');
+      setSpeechTone('error');
+      setThought('"Oh dear, let us give that one more try!"');
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -109,14 +210,26 @@ export function CreateLessonPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setText(SAMPLES.photosynthesis)}
+                    onClick={() => {
+                      setText(SAMPLES.photosynthesis);
+                      setErrorMsg(null);
+                      setPose('encouraging');
+                      setSpeechTone('default');
+                      setThought('"A classic biology topic! Ready when you are."');
+                    }}
                     className="px-3 py-1 rounded-full bg-surface-container-lowest text-on-surface font-body text-label-sm hover:bg-butter-yellow transition-colors"
                   >
                     Try: Photosynthesis
                   </button>
                   <button
                     type="button"
-                    onClick={() => setText(SAMPLES.gravity)}
+                    onClick={() => {
+                      setText(SAMPLES.gravity);
+                      setErrorMsg(null);
+                      setPose('encouraging');
+                      setSpeechTone('default');
+                      setThought('"Ooh, gravity! Let us draw how planets stay in orbit."');
+                    }}
                     className="px-3 py-1 rounded-full bg-surface-container-lowest text-on-surface font-body text-label-sm hover:bg-butter-yellow transition-colors"
                   >
                     Try: Newton&apos;s Gravity
@@ -141,37 +254,96 @@ export function CreateLessonPage() {
                 />
               </label>
 
-              {/* Photo Dropzone */}
-              <button
-                type="button"
-                onClick={simulatePhoto}
-                className="w-full text-left rounded-lg border-2 border-dashed border-butter-yellow p-5 flex flex-col sm:flex-row items-center justify-between gap-4 cursor-pointer hover:opacity-95 transition-opacity"
+              {/* Real Photo Dropzone + File Picker */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragActive(true);
+                }}
+                onDragLeave={() => setDragActive(false)}
+                onDrop={handleDrop}
+                onClick={() => fileInputRef.current?.click()}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    fileInputRef.current?.click();
+                  }
+                }}
+                aria-label="Upload or drag a textbook photo"
+                className={`w-full text-left rounded-lg border-2 border-dashed p-5 flex flex-col sm:flex-row items-center justify-between gap-4 cursor-pointer transition-all ${
+                  dragActive
+                    ? 'border-on-chalkboard bg-secondary/40'
+                    : 'border-butter-yellow hover:opacity-95'
+                }`}
               >
-                <div className="flex items-center gap-4">
-                  <div className="w-12 h-12 rounded-md bg-butter-yellow text-on-butter-yellow flex items-center justify-center shrink-0">
-                    <span className="material-symbols-outlined" aria-hidden="true">
-                      add_a_photo
-                    </span>
-                  </div>
-                  <div>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  className="sr-only"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void processFile(file);
+                    e.target.value = '';
+                  }}
+                />
+                <div className="flex items-center gap-4 min-w-0">
+                  {image ? (
+                    <img
+                      src={image.previewDataUrl}
+                      alt="Uploaded textbook preview"
+                      className="w-16 h-16 rounded-md object-cover border-2 border-butter-yellow shrink-0 bg-surface"
+                    />
+                  ) : (
+                    <div className="w-12 h-12 rounded-md bg-butter-yellow text-on-butter-yellow flex items-center justify-center shrink-0">
+                      <span className="material-symbols-outlined" aria-hidden="true">
+                        add_a_photo
+                      </span>
+                    </div>
+                  )}
+                  <div className="min-w-0">
                     <p
-                      className="font-headline text-headline-sm text-on-chalkboard"
+                      className="font-headline text-headline-sm text-on-chalkboard truncate"
                       data-design-text-token="headline-sm"
                     >
-                      {photoTitle}
+                      {image ? 'Textbook photo attached!' : 'Drag a textbook photo here'}
                     </p>
                     <p
                       className="font-body text-body-sm text-on-chalkboard opacity-90"
                       data-design-text-token="body-sm"
                     >
-                      {photoSub}
+                      {image
+                        ? `${image.originalWidth}×${image.originalHeight} → ${image.width}×${image.height} px • ~${Math.round(image.approxBytes / 1024)} KB`
+                        : 'Or click to attach a page (JPG, PNG, WebP — auto-resized to 1600px)'}
                     </p>
                   </div>
                 </div>
-                <span className="px-4 py-2 rounded-full bg-surface-container-lowest text-on-surface font-body text-label-md shrink-0">
-                  Choose Photo
-                </span>
-              </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  {image && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setImage(null);
+                      }}
+                      className="px-3 py-2 rounded-full bg-error-container text-on-error-container font-body text-label-sm hover:opacity-90"
+                    >
+                      Remove
+                    </button>
+                  )}
+                  <span className="px-4 py-2 rounded-full bg-surface-container-lowest text-on-surface font-body text-label-md">
+                    {image ? 'Change Photo' : 'Choose Photo'}
+                  </span>
+                </div>
+              </div>
+
+              {errorMsg && (
+                <div className="rounded-md bg-error-container text-on-error-container border border-error px-4 py-3 font-body text-body-sm">
+                  {errorMsg}
+                </div>
+              )}
 
               {/* Bottom Controls: Language Dropdown + Animate CTA */}
               <div className="flex flex-wrap items-end justify-between gap-4 pt-2 border-t border-outline">
@@ -184,7 +356,7 @@ export function CreateLessonPage() {
                   </span>
                   <select
                     value={language}
-                    onChange={(e) => setLanguage(e.target.value)}
+                    onChange={(e) => handleLanguageChange(e.target.value)}
                     className="rounded-full bg-surface-container-lowest text-on-surface border-2 border-outline-variant px-4 py-2.5 font-body text-body-md focus:border-butter-yellow focus:ring-0"
                   >
                     <option value="English">English</option>
@@ -199,14 +371,15 @@ export function CreateLessonPage() {
 
                 <button
                   type="button"
-                  onClick={startGeneration}
-                  className="inline-flex items-center justify-center gap-2 px-7 py-3.5 rounded-full bg-butter-yellow text-on-butter-yellow shadow-sm hover:opacity-95 active:scale-95 transition-transform duration-state-change"
+                  disabled={busy}
+                  onClick={() => void handleSaveAndPrepare()}
+                  className="inline-flex items-center justify-center gap-2 px-7 py-3.5 rounded-full bg-butter-yellow text-on-butter-yellow shadow-sm hover:opacity-95 disabled:opacity-60 active:scale-95 transition-transform duration-state-change"
                 >
                   <span className="material-symbols-outlined text-body-lg" aria-hidden="true">
                     auto_awesome
                   </span>
                   <span className="font-body text-label-lg" data-design-text-token="label-lg">
-                    Animate Lesson
+                    {busy ? 'Reading with Gemma 4…' : 'Animate Lesson'}
                   </span>
                 </button>
               </div>
@@ -215,151 +388,12 @@ export function CreateLessonPage() {
 
           {/* Professor Loom Thinking & Stepped Progress */}
           <aside className="lg:col-span-4 rounded-xl bg-surface-container-lowest border-2 border-outline-variant p-6 shadow-sm flex flex-col items-center gap-5">
-            {/* Thought Bubble */}
-            <div className="w-full rounded-lg bg-tertiary-container text-on-tertiary-container p-4 text-center border border-outline-variant">
-              <p className="font-chalk text-chalk-md" data-design-text-token="chalk-md">
-                {thought}
-              </p>
-            </div>
-
-            {/* Professor Loom 2D SVG (Thinking Pose) */}
-            <svg viewBox="0 0 140 175" className="w-40 h-48" aria-label="Professor Loom thinking">
-              <rect
-                x="16"
-                y="96"
-                width="10"
-                height="54"
-                rx="3"
-                fill="#D9BC94"
-                stroke="#3A2714"
-                strokeWidth="2"
-                transform="rotate(-10 21 122)"
-              />
-              <path
-                d="M36 105 C36 86, 104 86, 104 105 L110 165 L30 165 Z"
-                fill="#6E7B68"
-                stroke="#143B3D"
-                strokeWidth="2.5"
-              />
-              <polygon
-                points="70,92 56,125 84,125"
-                fill="#FAF5EA"
-                stroke="#143B3D"
-                strokeWidth="2"
-              />
-              <polygon
-                points="70,98 60,93 60,103"
-                fill="#316387"
-                stroke="#143B3D"
-                strokeWidth="1.5"
-              />
-              <polygon
-                points="70,98 80,93 80,103"
-                fill="#316387"
-                stroke="#143B3D"
-                strokeWidth="1.5"
-              />
-              <circle cx="70" cy="98" r="3" fill="#F3E3B4" stroke="#143B3D" strokeWidth="1.5" />
-              {/* Head */}
-              <circle cx="70" cy="58" r="28" fill="#F5D5B8" stroke="#143B3D" strokeWidth="2.5" />
-              <path
-                d="M40 52 C38 30, 56 22, 70 24 C84 22, 102 30, 100 52 C94 42, 84 40, 70 40 C56 40, 46 42, 40 52 Z"
-                fill="#FFFDF8"
-                stroke="#143B3D"
-                strokeWidth="2.5"
-              />
-              <circle cx="42" cy="48" r="7" fill="#FFFDF8" stroke="#143B3D" strokeWidth="2" />
-              <circle cx="98" cy="48" r="7" fill="#FFFDF8" stroke="#143B3D" strokeWidth="2" />
-              {/* Eyes & Glowing Glasses */}
-              <circle cx="59" cy="57" r="3" fill="#143B3D" />
-              <circle cx="81" cy="57" r="3" fill="#143B3D" />
-              <circle
-                cx="59"
-                cy="57"
-                r="9"
-                fill="#F3E3B4"
-                fillOpacity="0.3"
-                stroke="#3E5D5F"
-                strokeWidth="2"
-                className={thinking ? 'anim-glasses' : ''}
-              />
-              <circle
-                cx="81"
-                cy="57"
-                r="9"
-                fill="#F3E3B4"
-                fillOpacity="0.3"
-                stroke="#3E5D5F"
-                strokeWidth="2"
-                className={thinking ? 'anim-glasses' : ''}
-              />
-              <line x1="68" y1="57" x2="72" y2="57" stroke="#3E5D5F" strokeWidth="2" />
-              <path
-                d="M56 71 Q63 66 70 71 Q77 66 84 71 Q77 77 70 74 Q63 77 56 71 Z"
-                fill="#FFFDF8"
-                stroke="#143B3D"
-                strokeWidth="1.8"
-              />
-              {/* Chin Scratch Hand */}
-              <g className={thinking ? 'anim-chin' : ''}>
-                <path
-                  d="M98 112 C104 94, 90 86, 78 82"
-                  fill="none"
-                  stroke="#6E7B68"
-                  strokeWidth="12"
-                  strokeLinecap="round"
-                />
-                <path
-                  d="M98 112 C104 94, 90 86, 78 82"
-                  fill="none"
-                  stroke="#143B3D"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                />
-                <circle cx="75" cy="81" r="7" fill="#F5D5B8" stroke="#143B3D" strokeWidth="2" />
-              </g>
-              {/* Thought Dots */}
-              {thinking && (
-                <g>
-                  <circle
-                    cx="112"
-                    cy="36"
-                    r="3.5"
-                    fill="#F3E3B4"
-                    stroke="#143B3D"
-                    strokeWidth="1.5"
-                  />
-                  <circle
-                    cx="122"
-                    cy="24"
-                    r="5"
-                    fill="#F3E3B4"
-                    stroke="#143B3D"
-                    strokeWidth="1.5"
-                  />
-                  <rect
-                    x="96"
-                    y="4"
-                    width="38"
-                    height="18"
-                    rx="9"
-                    fill="#FFFDF8"
-                    stroke="#143B3D"
-                    strokeWidth="1.5"
-                  />
-                  <text
-                    x="115"
-                    y="16"
-                    textAnchor="middle"
-                    fontSize="12"
-                    fontWeight="bold"
-                    fill="#143B3D"
-                  >
-                    ...
-                  </text>
-                </g>
-              )}
-            </svg>
+            <ProfessorLoom
+              pose={pose}
+              size="lg"
+              speechBubble={thought}
+              speechTone={speechTone}
+            />
 
             {/* Stepped Progress List */}
             <div className="w-full flex flex-col gap-2.5">
@@ -388,9 +422,9 @@ export function CreateLessonPage() {
               })}
             </div>
 
-            {ready && (
+            {savedLessonId && (
               <Link
-                to="/lesson"
+                to={`/lesson/${savedLessonId}`}
                 className="w-full inline-flex items-center justify-center gap-2 px-6 py-3 rounded-full bg-primary text-on-primary shadow-sm hover:opacity-95 transition-opacity"
               >
                 <span className="material-symbols-outlined" aria-hidden="true">

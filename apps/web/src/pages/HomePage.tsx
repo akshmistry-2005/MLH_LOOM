@@ -1,25 +1,23 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ClassroomHeader } from '../components/ClassroomHeader';
-
-const GREETINGS = [
-  '"Good morning! Ready to learn?"',
-  '"Tap any card to begin today\'s class!"',
-  '"Your 7-day streak looks splendid!"',
-  '"Got a tricky textbook page? Show me!"',
-];
+import { ProfessorLoom } from '../components/ProfessorLoom';
+import { useClassroom } from '../context/ClassroomContext';
 
 export function HomePage() {
+  const { lessons, streak } = useClassroom();
   const [gIdx, setGIdx] = useState(0);
-  const [bouncing, setBouncing] = useState(false);
 
-  function cycleGreeting() {
-    setBouncing(true);
-    window.setTimeout(() => {
-      setGIdx((prev) => (prev + 1) % GREETINGS.length);
-      setBouncing(false);
-    }, 100);
-  }
+  const greetings = [
+    '"Good morning! Ready to learn?"',
+    '"Tap any card to begin today\'s class!"',
+    streak.currentStreak > 0
+      ? `"Your ${streak.currentStreak}-day streak looks splendid!"`
+      : '"Start your very first study streak today!"',
+    '"Got a tricky textbook page? Show me!"',
+  ];
+
+  const latestLesson = lessons[0];
 
   return (
     <div className="min-h-screen flex flex-col paper-dots">
@@ -71,14 +69,16 @@ export function HomePage() {
                 </Link>
 
                 <Link
-                  to="/lesson"
+                  to={latestLesson ? `/lesson/${latestLesson.id}` : '/lesson'}
                   className="inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-full bg-secondary-container text-on-secondary-container border-2 border-outline-variant hover:bg-secondary hover:text-on-secondary active:scale-95 transition-colors duration-state-change"
                 >
                   <span className="material-symbols-outlined text-body-lg" aria-hidden="true">
                     play_circle
                   </span>
                   <span className="font-body text-label-lg" data-design-text-token="label-lg">
-                    Resume: Photosynthesis
+                    {latestLesson
+                      ? `Resume: ${latestLesson.title.slice(0, 26)}`
+                      : 'Resume: Photosynthesis'}
                   </span>
                 </Link>
               </div>
@@ -106,152 +106,15 @@ export function HomePage() {
                   </span>
                 </div>
 
-                {/* Professor Loom 2D SVG (Idle Wave Pose) */}
-                <button
-                  type="button"
-                  onClick={cycleGreeting}
-                  aria-label="Say hello to Professor Loom"
-                  className="group relative flex flex-col items-center rounded-lg focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
-                >
-                  <div
-                    style={{ transform: bouncing ? 'scale(0.95)' : 'scale(1)' }}
-                    className="mb-2 px-3.5 py-2 rounded-lg bg-surface-container-lowest border-2 border-primary shadow-sm text-on-surface font-chalk text-chalk-sm transition-transform duration-state-change group-hover:scale-105"
-                  >
-                    {GREETINGS[gIdx]}
-                  </div>
-                  <svg viewBox="0 0 140 175" className="w-36 h-44 anim-float" aria-hidden="true">
-                    {/* Wooden Ruler in Left Hand */}
-                    <rect
-                      x="14"
-                      y="92"
-                      width="10"
-                      height="58"
-                      rx="3"
-                      fill="#D9BC94"
-                      stroke="#3A2714"
-                      strokeWidth="2"
-                      transform="rotate(-14 19 120)"
-                    />
-                    <line x1="16" y1="102" x2="21" y2="101" stroke="#3A2714" strokeWidth="1.5" />
-                    <line x1="17" y1="112" x2="22" y2="111" stroke="#3A2714" strokeWidth="1.5" />
-                    <line x1="18" y1="122" x2="23" y2="121" stroke="#3A2714" strokeWidth="1.5" />
-                    {/* Tweed Coat Body */}
-                    <path
-                      d="M36 105 C36 86, 104 86, 104 105 L110 165 L30 165 Z"
-                      fill="#6E7B68"
-                      stroke="#143B3D"
-                      strokeWidth="2.5"
-                    />
-                    {/* Tweed Lapels & Shirt */}
-                    <polygon
-                      points="70,92 56,125 84,125"
-                      fill="#FAF5EA"
-                      stroke="#143B3D"
-                      strokeWidth="2"
-                    />
-                    {/* Bowtie */}
-                    <polygon
-                      points="70,98 60,93 60,103"
-                      fill="#316387"
-                      stroke="#143B3D"
-                      strokeWidth="1.5"
-                    />
-                    <polygon
-                      points="70,98 80,93 80,103"
-                      fill="#316387"
-                      stroke="#143B3D"
-                      strokeWidth="1.5"
-                    />
-                    <circle cx="70" cy="98" r="3" fill="#F3E3B4" stroke="#143B3D" strokeWidth="1.5" />
-                    {/* Waving Right Arm */}
-                    <g className="anim-wave">
-                      <path
-                        d="M102 106 C118 96, 126 78, 122 64"
-                        fill="none"
-                        stroke="#6E7B68"
-                        strokeWidth="14"
-                        strokeLinecap="round"
-                      />
-                      <path
-                        d="M102 106 C118 96, 126 78, 122 64"
-                        fill="none"
-                        stroke="#143B3D"
-                        strokeWidth="2.5"
-                        strokeLinecap="round"
-                      />
-                      <circle
-                        cx="122"
-                        cy="60"
-                        r="8"
-                        fill="#F5D5B8"
-                        stroke="#143B3D"
-                        strokeWidth="2"
-                      />
-                    </g>
-                    {/* Head */}
-                    <circle
-                      cx="70"
-                      cy="58"
-                      r="28"
-                      fill="#F5D5B8"
-                      stroke="#143B3D"
-                      strokeWidth="2.5"
-                    />
-                    {/* Fluffy White Hair */}
-                    <path
-                      d="M40 52 C38 30, 56 22, 70 24 C84 22, 102 30, 100 52 C94 42, 84 40, 70 40 C56 40, 46 42, 40 52 Z"
-                      fill="#FFFDF8"
-                      stroke="#143B3D"
-                      strokeWidth="2.5"
-                    />
-                    <circle cx="42" cy="48" r="7" fill="#FFFDF8" stroke="#143B3D" strokeWidth="2" />
-                    <circle cx="98" cy="48" r="7" fill="#FFFDF8" stroke="#143B3D" strokeWidth="2" />
-                    {/* Eyes & Rimless Glasses */}
-                    <circle cx="59" cy="58" r="3" fill="#143B3D" />
-                    <circle cx="81" cy="58" r="3" fill="#143B3D" />
-                    <circle
-                      cx="59"
-                      cy="58"
-                      r="9"
-                      fill="#DBEAF7"
-                      fillOpacity="0.35"
-                      stroke="#3E5D5F"
-                      strokeWidth="1.8"
-                    />
-                    <circle
-                      cx="81"
-                      cy="58"
-                      r="9"
-                      fill="#DBEAF7"
-                      fillOpacity="0.35"
-                      stroke="#3E5D5F"
-                      strokeWidth="1.8"
-                    />
-                    <line x1="68" y1="58" x2="72" y2="58" stroke="#3E5D5F" strokeWidth="1.8" />
-                    {/* Rosy Cheeks & White Mustache */}
-                    <ellipse cx="49" cy="66" rx="4" ry="2.5" fill="#E8A598" opacity="0.6" />
-                    <ellipse cx="91" cy="66" rx="4" ry="2.5" fill="#E8A598" opacity="0.6" />
-                    <path
-                      d="M56 71 Q63 66 70 71 Q77 66 84 71 Q77 77 70 74 Q63 77 56 71 Z"
-                      fill="#FFFDF8"
-                      stroke="#143B3D"
-                      strokeWidth="1.8"
-                    />
-                    <path
-                      d="M64 78 Q70 82 76 78"
-                      fill="none"
-                      stroke="#143B3D"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                    />
-                  </svg>
-                  <span
-                    className="font-body text-label-sm text-on-surface-variant mt-1"
-                    data-design-text-token="label-sm"
-                  >
-                    Tap Professor Loom to wave
-                  </span>
-                </button>
+                {/* Reusable Professor Loom 2D SVG (Idle Wave Pose) */}
+                <ProfessorLoom
+                  pose="idle"
+                  size="md"
+                  speechBubble={greetings[gIdx]}
+                  label="Tap Professor Loom to wave"
+                  onClick={() => setGIdx((prev) => (prev + 1) % greetings.length)}
+                  ariaLabel="Say hello to Professor Loom"
+                />
               </div>
             </div>
           </div>
@@ -276,7 +139,6 @@ export function HomePage() {
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-gutter-lg items-stretch">
-            {/* Card 1: Make a Lesson */}
             <Link
               to="/create"
               data-component-id="card-interactive"
@@ -325,7 +187,6 @@ export function HomePage() {
               </div>
             </Link>
 
-            {/* Card 2: Open Notebook */}
             <Link
               to="/notebook"
               data-component-id="card-interactive"
@@ -374,7 +235,6 @@ export function HomePage() {
               </div>
             </Link>
 
-            {/* Card 3: Plan My Goal */}
             <Link
               to="/goals"
               data-component-id="card-interactive"
@@ -424,6 +284,44 @@ export function HomePage() {
             </Link>
           </div>
         </section>
+
+        {/* Saved Lessons Shelf (appears once lessons exist in IndexedDB) */}
+        {lessons.length > 0 && (
+          <section className="flex flex-col gap-gutter-sm">
+            <div className="flex items-center justify-between">
+              <h2 className="font-headline text-headline-sm text-on-surface">
+                Saved on your desk
+              </h2>
+              <span className="font-body text-label-sm text-on-surface-variant tabular-nums">
+                {lessons.length} {lessons.length === 1 ? 'lesson' : 'lessons'}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {lessons.slice(0, 3).map((lesson) => (
+                <Link
+                  key={lesson.id}
+                  to={`/lesson/${lesson.id}`}
+                  className="rounded-lg bg-surface-container-lowest border-2 border-outline-variant p-4 hover:border-primary transition-colors flex flex-col gap-1.5 shadow-sm"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="px-2.5 py-0.5 rounded-full bg-primary-container text-on-primary-container font-body text-label-sm">
+                      {lesson.subject || 'Lesson'}
+                    </span>
+                    <span className="font-body text-label-sm text-on-surface-variant">
+                      {lesson.language}
+                    </span>
+                  </div>
+                  <h3 className="font-headline text-headline-sm text-on-surface truncate">
+                    {lesson.title}
+                  </h3>
+                  <p className="font-body text-body-sm text-on-surface-variant line-clamp-2">
+                    {lesson.sourceText}
+                  </p>
+                </Link>
+              ))}
+            </div>
+          </section>
+        )}
 
         {/* Wood Desk Strip: Recent Lessons & Quick Focus */}
         <section className="rounded-lg bg-wood-desk border-2 border-outline-variant p-5 md:p-6 shadow-sm flex flex-col md:flex-row items-start md:items-center justify-between gap-4">

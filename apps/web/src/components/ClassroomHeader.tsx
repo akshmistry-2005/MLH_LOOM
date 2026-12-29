@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
+import { useClassroom } from '../context/ClassroomContext';
 
 export type ClassroomNavKey = 'board' | 'notebook' | 'goals' | 'trophies' | 'focus';
 
@@ -17,6 +18,9 @@ const NAV_ITEMS: Array<{ key: ClassroomNavKey; label: string; icon: string; to: 
 ];
 
 export function ClassroomHeader({ activeNav, rightSlot }: ClassroomHeaderProps) {
+  const { streak, badges, unlockedBadgeCount } = useClassroom();
+  const totalBadges = badges.length > 0 ? badges.length : 8;
+
   return (
     <header className="sticky top-0 z-30 bg-surface-container-lowest border-b-2 border-outline-variant shadow-sm">
       <div className="max-w-7xl mx-auto px-gutter-md md:px-gutter-lg py-3 flex flex-wrap items-center justify-between gap-4">
@@ -76,7 +80,7 @@ export function ClassroomHeader({ activeNav, rightSlot }: ClassroomHeaderProps) 
                   className="font-body text-label-sm tabular-nums"
                   data-design-text-token="label-sm"
                 >
-                  7d Streak
+                  {streak.currentStreak}d Streak
                 </span>
               </span>
               <Link
@@ -90,7 +94,7 @@ export function ClassroomHeader({ activeNav, rightSlot }: ClassroomHeaderProps) 
                   className="font-body text-label-sm tabular-nums"
                   data-design-text-token="label-sm"
                 >
-                  4/8 Badges
+                  {unlockedBadgeCount}/{totalBadges} Badges
                 </span>
               </Link>
             </>
