@@ -1,30 +1,31 @@
 import { useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { GemmaImageOcrOutputSchema, type ProfessorPose } from '@loom/shared';
+import { Link, useNavigate } from 'react-router-dom';
+import type { ProfessorPose } from '@loom/shared';
 import { ClassroomHeader } from '../components/ClassroomHeader';
 import { ProfessorLoom } from '../components/ProfessorLoom';
 import { useClassroom } from '../context/ClassroomContext';
-import { LoomApiError, callGemmaJson } from '../lib/gemmaClient';
-import {
-  downscaleImageFile,
-  type DownscaledImageResult,
-} from '../lib/imageUtils';
+import { LoomApiError } from '../lib/gemmaClient';
+import { downscaleImageFile, type DownscaledImageResult } from '../lib/imageUtils';
+import { generateLessonFromInput } from '../lib/lessonPipeline';
 
 const SAMPLES = {
+  history:
+    'In 1789, severe financial crisis and rising bread prices sparked unrest in France. On July 14, citizens stormed the Bastille prison. Soon after, the National Assembly adopted the Declaration of the Rights of Man, ending feudal privileges and transforming French government.',
+  economics:
+    'In economics, the law of demand states that as the price of a good rises, consumers buy a smaller quantity. Conversely, as price rises, producers are willing to supply a larger quantity. Where the demand curve and supply curve intersect is called market equilibrium.',
   photosynthesis:
     'Photosynthesis is how green plants turn sunlight, water, and carbon dioxide into glucose (sugar) and oxygen inside tiny leaf factories called chloroplasts.',
-  gravity:
-    'Every object with mass pulls on every other object. Newton noticed that the same force pulling an apple to the ground keeps the Moon orbiting Earth.',
 };
 
 const STEPS = [
   { icon: 'menu_book', label: '1. Reading…' },
   { icon: 'view_carousel', label: '2. Planning scenes…' },
   { icon: 'brush', label: '3. Drawing…' },
-  { icon: 'verified', label: '4. Checking facts…' },
+  { icon: 'verified', label: '4. Checking quotes…' },
 ];
 
 export function CreateLessonPage() {
+  const navigate = useNavigate();
   const { settings, updateSettings, saveLessonRecord, logActivity } = useClassroom();
 
   const [text, setText] = useState('');
@@ -37,6 +38,7 @@ export function CreateLessonPage() {
   const [thought, setThought] = useState('"Drop in a paragraph and I\'ll sketch the scenes!"');
   const [busy, setBusy] = useState(false);
   const [doneSteps, setDoneSteps] = useState(0);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
   const [savedLessonId, setSavedLessonId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -72,9 +74,10 @@ export function CreateLessonPage() {
     if (file) void processFile(file);
   }
 
-  async function handleSaveAndPrepare() {
+  async function handleGenerateLesson() {
     setErrorMsg(null);
     setSavedLessonId(null);
+    setStatusNote(null);
 
     if (!text.trim() && !image) {
       setPose('encouraging');
@@ -87,64 +90,52 @@ export function CreateLessonPage() {
     setDoneSteps(0);
     setPose('thinking');
     setSpeechTone('info');
-    setThought(`"Hmm… reading your ${language} study material!"`);
+    setThought(`"Hmm… crafting your ${language} animated lesson!"`);
 
     try {
-      let combinedText = text.trim();
-      let detectedSubject = 'General';
-      let draftTitle = combinedText
-        ? combinedText.split(/[.!?\n]/)[0].slice(0, 48).trim()
-        : 'Scanned Textbook Page';
-
-      // Step 1: If a photo was attached, perform real Gemma 4 OCR right now
-      if (image) {
-        const ocr = await callGemmaJson({
-          task: 'create_lesson_ocr',
-          systemPrompt:
-            'You are Professor Loom performing accurate OCR on a textbook photo. Read the text visible in the image and return JSON with exact keys: detectedLanguage (string), subject (string), extractedText (string), shortSummary (string).',
-          parts: [
-            { type: 'image', mimeType: image.mimeType, data: image.data },
-            { type: 'text', text: 'Extract the textbook text accurately.' },
-          ],
-          schema: GemmaImageOcrOutputSchema,
-          responseSchemaName: 'GemmaImageOcrOutput',
-        });
-
-        detectedSubject = ocr.data.subject;
-        combinedText = combinedText
-          ? `${combinedText}\n\n${ocr.data.extractedText}`
-          : ocr.data.extractedText;
-        setText(combinedText);
-        if (!draftTitle || draftTitle === 'Scanned Textbook Page') {
-          draftTitle = ocr.data.extractedText.split(/[.!?\n]/)[0].slice(0, 48).trim();
-        }
-      }
-
-      setDoneSteps(1);
+      const result = await generateLessonFromInput({
+        sourceText: text,
+        language,
+        image,
+        onProgress: (p) => {
+          setDoneSteps(p.completedStepIndex);
+          setThought(`"${p.message}"`);
+          if (p.rejectedQuotes && p.rejectedQuotes > 0) {
+            setStatusNote(`Removed ${p.rejectedQuotes} unquoted claim(s) for faithfulness.`);
+          }
+          if (p.stage === 'storyboard') {
+            setPose('writing');
+          }
+        },
+      });
 
       const id = `lesson_${Date.now()}`;
       const now = Date.now();
       await saveLessonRecord({
         id,
-        title: draftTitle || 'New Lesson',
-        subject: detectedSubject,
-        sourceText: combinedText,
-        language,
+        title: result.conceptGraph.title,
+        subject: result.conceptGraph.subject,
+        sourceText: result.sourceText,
+        language: result.language,
         imagePreviewDataUrl: image?.previewDataUrl,
         imageMimeType: image?.mimeType,
-        imageBase64: image?.data,
-        status: 'draft',
+        status: 'ready',
         createdAt: now,
         updatedAt: now,
+        conceptGraph: result.conceptGraph,
+        storyboard: result.storyboard,
       });
 
       await logActivity({ totalLessonsCreated: 1 });
+      setText(result.sourceText);
+      setDoneSteps(4);
       setSavedLessonId(id);
       setPose('celebrating');
       setSpeechTone('success');
       setThought(
-        '"Saved on your desk! Full animated scenes connect in Phase 4!"',
+        `"Ready! I drew ${result.storyboard.scenes.length} animated scenes in ${result.language}!"`,
       );
+      window.setTimeout(() => navigate(`/lesson/${id}`), 550);
     } catch (err) {
       const msg =
         err instanceof LoomApiError
@@ -155,7 +146,7 @@ export function CreateLessonPage() {
       setErrorMsg(msg);
       setPose('kind-sad');
       setSpeechTone('error');
-      setThought('"Oh dear, let us give that one more try!"');
+      setThought('"Oh dear, my chalk slipped. Let us try that again!"');
     } finally {
       setBusy(false);
     }
@@ -211,6 +202,32 @@ export function CreateLessonPage() {
                   <button
                     type="button"
                     onClick={() => {
+                      setText(SAMPLES.history);
+                      setErrorMsg(null);
+                      setPose('encouraging');
+                      setSpeechTone('default');
+                      setThought('"History! A timeline scene will shine here."');
+                    }}
+                    className="px-3 py-1 rounded-full bg-surface-container-lowest text-on-surface font-body text-label-sm hover:bg-butter-yellow transition-colors"
+                  >
+                    Try: French Revolution
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setText(SAMPLES.economics);
+                      setErrorMsg(null);
+                      setPose('encouraging');
+                      setSpeechTone('default');
+                      setThought('"Supply & demand! Perfect for a curve graph."');
+                    }}
+                    className="px-3 py-1 rounded-full bg-surface-container-lowest text-on-surface font-body text-label-sm hover:bg-butter-yellow transition-colors"
+                  >
+                    Try: Supply &amp; Demand
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
                       setText(SAMPLES.photosynthesis);
                       setErrorMsg(null);
                       setPose('encouraging');
@@ -220,19 +237,6 @@ export function CreateLessonPage() {
                     className="px-3 py-1 rounded-full bg-surface-container-lowest text-on-surface font-body text-label-sm hover:bg-butter-yellow transition-colors"
                   >
                     Try: Photosynthesis
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setText(SAMPLES.gravity);
-                      setErrorMsg(null);
-                      setPose('encouraging');
-                      setSpeechTone('default');
-                      setThought('"Ooh, gravity! Let us draw how planets stay in orbit."');
-                    }}
-                    className="px-3 py-1 rounded-full bg-surface-container-lowest text-on-surface font-body text-label-sm hover:bg-butter-yellow transition-colors"
-                  >
-                    Try: Newton&apos;s Gravity
                   </button>
                 </div>
               </div>
@@ -249,7 +253,7 @@ export function CreateLessonPage() {
                   rows={6}
                   value={text}
                   onChange={(e) => setText(e.target.value)}
-                  placeholder="Paste any paragraph here... e.g., Photosynthesis is the process by which green plants use sunlight, water, and carbon dioxide to create glucose and oxygen."
+                  placeholder="Paste any paragraph here... e.g., In 1789, severe financial crisis and rising bread prices sparked the French Revolution..."
                   className="w-full rounded-md bg-surface-container-lowest text-on-surface border-2 border-outline-variant p-4 font-body text-body-md placeholder:text-on-surface-variant focus:border-butter-yellow focus:ring-0"
                 />
               </label>
@@ -345,7 +349,7 @@ export function CreateLessonPage() {
                 </div>
               )}
 
-              {/* Bottom Controls: Language Dropdown + Animate CTA */}
+              {/* Bottom Controls */}
               <div className="flex flex-wrap items-end justify-between gap-4 pt-2 border-t border-outline">
                 <label className="flex flex-col gap-1.5 min-w-[210px]">
                   <span
@@ -372,14 +376,14 @@ export function CreateLessonPage() {
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => void handleSaveAndPrepare()}
+                  onClick={() => void handleGenerateLesson()}
                   className="inline-flex items-center justify-center gap-2 px-7 py-3.5 rounded-full bg-butter-yellow text-on-butter-yellow shadow-sm hover:opacity-95 disabled:opacity-60 active:scale-95 transition-transform duration-state-change"
                 >
                   <span className="material-symbols-outlined text-body-lg" aria-hidden="true">
                     auto_awesome
                   </span>
                   <span className="font-body text-label-lg" data-design-text-token="label-lg">
-                    {busy ? 'Reading with Gemma 4…' : 'Animate Lesson'}
+                    {busy ? 'Drawing with Gemma 4…' : 'Animate Lesson'}
                   </span>
                 </button>
               </div>
@@ -395,7 +399,12 @@ export function CreateLessonPage() {
               speechTone={speechTone}
             />
 
-            {/* Stepped Progress List */}
+            {statusNote && (
+              <span className="px-3 py-1 rounded-full bg-secondary-container text-on-secondary-container font-body text-label-sm">
+                {statusNote}
+              </span>
+            )}
+
             <div className="w-full flex flex-col gap-2.5">
               {STEPS.map((step, idx) => {
                 const completed = idx < doneSteps;
@@ -408,8 +417,11 @@ export function CreateLessonPage() {
                         : 'flex items-center gap-3 px-4 py-2.5 rounded-md bg-surface-container-low border border-outline-variant'
                     }
                   >
-                    <span className="material-symbols-outlined text-on-surface-variant" aria-hidden="true">
-                      {step.icon}
+                    <span
+                      className="material-symbols-outlined text-on-surface-variant"
+                      aria-hidden="true"
+                    >
+                      {completed ? 'check_circle' : step.icon}
                     </span>
                     <span
                       className="font-body text-label-md text-on-surface"

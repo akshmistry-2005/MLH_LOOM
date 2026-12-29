@@ -1,48 +1,183 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import {
+  splitNarrationSentences,
+  type ConceptGraph,
+  type ProfessorPose,
+  type Storyboard,
+} from '@loom/shared';
 import { ClassroomHeader } from '../components/ClassroomHeader';
+import { ProfessorLoom } from '../components/ProfessorLoom';
+import { ScenePlayer } from '../components/ScenePlayer';
+import { useClassroom } from '../context/ClassroomContext';
+import {
+  DEMO_CONCEPT_GRAPH,
+  DEMO_LESSON_SUBJECT,
+  DEMO_LESSON_TITLE,
+  DEMO_STORYBOARD,
+} from '../lib/demoLesson';
+import {
+  getAvailableVoices,
+  speakSceneNarration,
+  stopNarration,
+} from '../lib/speechNarration';
 
-const CAPTIONS: Record<string, string[]> = {
-  en: [
-    '"First, the leaf catches warm sunlight just like a tiny solar panel!"',
-    '"Roots sip up water and tiny leaf pores breathe in carbon dioxide."',
-    '"Inside the chloroplast, sunlight blends them into sweet glucose!"',
-    '"Finally, the plant releases fresh oxygen for us to breathe!"',
-  ],
-  gu: [
-    '"સૌપ્રથમ, પાંદડું નાના સોલાર પેનલની જેમ સૂર્યપ્રકાશ પકડે છે!"',
-    '"મૂળ પાણી પીવે છે અને પાંદડા કાર્બન ડાયોક્સાઇડ લે છે."',
-    '"ક્લોરોપ્લાસ્ટની અંદર, સૂર્યપ્રકાશ તેમને ગ્લુકોઝમાં ફેરવે છે!"',
-    '"અંતે, છોડ આપણા માટે તાજો ઓક્સિજન બહાર કાઢે છે!"',
-  ],
-  hi: [
-    '"सबसे पहले, पत्ती छोटे सोलर पैनल की तरह धूप पकड़ती है!"',
-    '"जड़ें पानी सोखती हैं और पत्तियाँ कार्बन डाइऑक्साइड लेती हैं।"',
-    '"क्लोरोप्लास्ट के अंदर धूप इन्हें मीठे ग्लूकोज़ में बदलती है!"',
-    '"अंत में, पौधा हमारे लिए ताज़ी ऑक्सीजन छोड़ता है!"',
-  ],
-};
-
-const SPEEDS = ['1.0x', '1.25x', '1.5x', '0.75x'];
+const SPEEDS = [0.75, 1.0, 1.25, 1.5];
 
 export function LessonStagePage() {
-  const [currentScene, setCurrentScene] = useState(0);
-  const [lang, setLang] = useState('en');
-  const [isPlaying, setIsPlaying] = useState(true);
-  const [speedIdx, setSpeedIdx] = useState(0);
+  const { id } = useParams();
+  const { lessons, settings, updateSettings } = useClassroom();
+
+  // Resolve lesson from IndexedDB if id matches (and has a storyboard), otherwise play rich built-in demo lesson
+  const activeLesson = useMemo(() => {
+    if (id) {
+      const found = lessons.find((l) => l.id === id);
+      if (found && found.storyboard) {
+        return {
+          title: found.title,
+          subject: found.subject || 'Lesson',
+          language: found.language || settings.preferredLanguage || 'English',
+          conceptGraph: (found.conceptGraph as ConceptGraph | undefined) ?? DEMO_CONCEPT_GRAPH,
+          storyboard: found.storyboard as Storyboard,
+        };
+      }
+    }
+    return {
+      title: DEMO_LESSON_TITLE,
+      subject: DEMO_LESSON_SUBJECT,
+      language: settings.preferredLanguage || 'English',
+      conceptGraph: DEMO_CONCEPT_GRAPH,
+      storyboard: DEMO_STORYBOARD,
+    };
+  }, [id, lessons, settings.preferredLanguage]);
+
+  const scenes = activeLesson.storyboard.scenes;
+  const [sceneIdx, setSceneIdx] = useState(0);
+  const [stepIdx, setStepIdx] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [speedIdx, setSpeedIdx] = useState(() => {
+    const idx = SPEEDS.indexOf(settings.playbackSpeed);
+    return idx >= 0 ? idx : 1;
+  });
+  const [showCaptions, setShowCaptions] = useState(settings.showCaptions ?? true);
+  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [voiceUri, setVoiceUri] = useState(settings.preferredVoiceUri ?? '');
   const [splitMode, setSplitMode] = useState(false);
   const [notes, setNotes] = useState(
-    '• Chloroplasts capture sunlight\n• Water + CO2 -> Glucose + Oxygen',
+    '• Key concepts from the chalkboard\n• Jot questions for Professor Loom here',
   );
-  const [splitSaveMsg, setSplitSaveMsg] = useState('Synced with your Biology notebook.');
-  const [quizPicked, setQuizPicked] = useState<string | null>(null);
+  const [splitSaveMsg, setSplitSaveMsg] = useState('Synced with your Notebook.');
+  const [quizPicked, setQuizPicked] = useState<number | null>(null);
   const [quizFeedback, setQuizFeedback] = useState('Pick an answer below to test your memory!');
 
-  function answerPopQuiz(option: string, correct: boolean) {
-    setQuizPicked(option);
-    if (correct) {
-      setQuizFeedback('Bravo! Plants release fresh Oxygen — Professor Loom is clapping!');
+  const cancelSpeechRef = useRef<(() => void) | null>(null);
+  const currentScene = scenes[Math.min(sceneIdx, scenes.length - 1)];
+  const sentences = useMemo(
+    () => splitNarrationSentences(currentScene.narration),
+    [currentScene.narration],
+  );
+
+  const currentStep = useMemo(() => {
+    const matching = currentScene.steps.filter((s) => s.at <= stepIdx);
+    return matching[matching.length - 1] ?? currentScene.steps[0];
+  }, [currentScene.steps, stepIdx]);
+
+  const currentStepArrayIndex = useMemo(() => {
+    const idx = currentScene.steps.indexOf(currentStep);
+    return idx >= 0 ? idx : 0;
+  }, [currentScene.steps, currentStep]);
+
+  const activePose: ProfessorPose = isPlaying
+    ? (currentStep?.professorPose ?? 'pointing')
+    : 'idle';
+
+  const currentCaption =
+    sentences[Math.min(stepIdx, Math.max(0, sentences.length - 1))] ?? currentScene.narration;
+
+  // Load SpeechSynthesis voices
+  useEffect(() => {
+    const loadVoices = () => setVoices(getAvailableVoices(activeLesson.language));
+    loadVoices();
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.addEventListener('voiceschanged', loadVoices);
+      return () => window.speechSynthesis.removeEventListener('voiceschanged', loadVoices);
+    }
+  }, [activeLesson.language]);
+
+  const stopCurrentSpeech = useCallback(() => {
+    cancelSpeechRef.current?.();
+    cancelSpeechRef.current = null;
+    stopNarration();
+  }, []);
+
+  // Reset scene-local quiz & step when changing scene
+  useEffect(() => {
+    setQuizPicked(null);
+    setQuizFeedback('Pick an answer below to test your memory!');
+  }, [sceneIdx]);
+
+  // Run narration synced to step indices when playing
+  useEffect(() => {
+    if (!isPlaying) {
+      stopCurrentSpeech();
+      return;
+    }
+
+    stopCurrentSpeech();
+    cancelSpeechRef.current = speakSceneNarration({
+      text: currentScene.narration,
+      language: activeLesson.language,
+      rate: SPEEDS[speedIdx],
+      voiceUri: voiceUri || undefined,
+      onSentenceIndex: (idx) => setStepIdx(idx),
+      onEnd: () => {
+        if (sceneIdx < scenes.length - 1) {
+          setSceneIdx((prev) => prev + 1);
+          setStepIdx(0);
+        } else {
+          setIsPlaying(false);
+        }
+      },
+    });
+
+    return () => stopCurrentSpeech();
+  }, [
+    isPlaying,
+    sceneIdx,
+    currentScene.narration,
+    activeLesson.language,
+    speedIdx,
+    voiceUri,
+    scenes.length,
+    stopCurrentSpeech,
+  ]);
+
+  function selectScene(nextIdx: number) {
+    setSceneIdx(nextIdx);
+    setStepIdx(0);
+  }
+
+  function replayScene() {
+    stopCurrentSpeech();
+    setStepIdx(0);
+    setIsPlaying(true);
+  }
+
+  function cycleSpeed() {
+    const nextIdx = (speedIdx + 1) % SPEEDS.length;
+    setSpeedIdx(nextIdx);
+    void updateSettings({ playbackSpeed: SPEEDS[nextIdx] });
+  }
+
+  function answerPopQuiz(optionIdx: number) {
+    if (!currentScene.quiz) return;
+    setQuizPicked(optionIdx);
+    if (optionIdx === currentScene.quiz.correctIndex) {
+      setQuizFeedback(`Bravo! ${currentScene.quiz.explanation}`);
     } else {
-      setQuizFeedback('Not quite! Hint: it is the gas humans breathe in. Try again!');
+      setQuizFeedback(
+        `Not quite — ${currentScene.quiz.explanation} Let's replay this scene!`,
+      );
     }
   }
 
@@ -53,32 +188,61 @@ export function LessonStagePage() {
       <main className="flex-1 max-w-7xl w-full mx-auto px-gutter-md md:px-gutter-lg py-gutter-lg flex flex-col gap-gutter-lg">
         {/* Lesson Top Bar */}
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <span
               className="px-3 py-1 rounded-full bg-secondary-container text-on-secondary-container font-body text-label-sm"
               data-design-text-token="label-sm"
             >
-              Biology • Scene {currentScene + 1} of 4
+              {activeLesson.subject} • Scene {sceneIdx + 1} of {scenes.length}
             </span>
             <h1
               className="font-headline text-headline-md text-on-surface"
               data-design-text-token="headline-md"
             >
-              How Plants Make Food (Photosynthesis)
+              {activeLesson.title}
             </h1>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={lang}
-              onChange={(e) => setLang(e.target.value)}
-              aria-label="Switch lesson language"
-              className="rounded-full bg-surface-container-lowest border-2 border-outline-variant px-4 py-2 font-body text-label-md text-on-surface focus:border-primary focus:ring-0"
+            {voices.length > 0 && (
+              <select
+                value={voiceUri}
+                onChange={(e) => {
+                  setVoiceUri(e.target.value);
+                  void updateSettings({ preferredVoiceUri: e.target.value });
+                }}
+                aria-label="Choose narration voice"
+                className="max-w-[180px] rounded-full bg-surface-container-lowest border-2 border-outline-variant px-3.5 py-2 font-body text-label-sm text-on-surface focus:border-primary focus:ring-0"
+              >
+                <option value="">Auto voice ({activeLesson.language})</option>
+                {voices.map((v) => (
+                  <option key={v.voiceURI} value={v.voiceURI}>
+                    {v.name} ({v.lang})
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowCaptions((c) => {
+                  void updateSettings({ showCaptions: !c });
+                  return !c;
+                });
+              }}
+              aria-label="Toggle captions"
+              className={
+                showCaptions
+                  ? 'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-tertiary-container text-on-tertiary-container border border-tertiary font-body text-label-sm'
+                  : 'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-surface-container-low text-on-surface border border-outline-variant font-body text-label-sm'
+              }
             >
-              <option value="en">English</option>
-              <option value="gu">Gujarati</option>
-              <option value="hi">Hindi</option>
-            </select>
+              <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                subtitles
+              </span>
+              CC
+            </button>
 
             <button
               type="button"
@@ -103,208 +267,36 @@ export function LessonStagePage() {
               : 'grid grid-cols-1 gap-gutter-lg items-stretch'
           }
         >
-          {/* Left / Full: Classroom Frame + Chalkboard + Professor Loom */}
+          {/* Left / Full: Classroom Frame + Chalkboard Scene Player + Professor Loom */}
           <section className="rounded-xl bg-wood-desk p-3 sm:p-4 border-2 border-outline-variant shadow-md flex flex-col gap-3">
-            <div className="rounded-lg bg-chalkboard text-on-chalkboard p-5 sm:p-6 border-2 border-outline flex flex-col justify-between gap-5 min-h-[380px] relative">
-              {/* Chalkboard Scene & Professor Loom */}
+            <div className="rounded-lg bg-chalkboard text-on-chalkboard p-4 sm:p-6 border-2 border-outline flex flex-col justify-between gap-4 min-h-[420px] relative">
               <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center flex-1">
-                {/* Animated Chalk Diagram */}
-                <div className="md:col-span-8 flex flex-col items-center justify-center gap-3 p-3 rounded-lg border border-outline bg-chalkboard">
-                  <svg
-                    viewBox="0 0 360 180"
-                    className="w-full max-w-md h-auto"
-                    aria-label="Animated photosynthesis chalk diagram"
-                  >
-                    <g className="anim-sun">
-                      <circle
-                        cx="58"
-                        cy="44"
-                        r="20"
-                        fill="none"
-                        stroke="#F3E3B4"
-                        strokeWidth="2.5"
-                        strokeDasharray="4 3"
-                      />
-                      <line x1="58" y1="14" x2="58" y2="20" stroke="#F3E3B4" strokeWidth="2" />
-                      <line x1="58" y1="68" x2="58" y2="74" stroke="#F3E3B4" strokeWidth="2" />
-                      <line x1="28" y1="44" x2="34" y2="44" stroke="#F3E3B4" strokeWidth="2" />
-                      <line x1="82" y1="44" x2="88" y2="44" stroke="#F3E3B4" strokeWidth="2" />
-                    </g>
-                    <text
-                      x="58"
-                      y="92"
-                      textAnchor="middle"
-                      fill="#F3E3B4"
-                      fontFamily="Patrick Hand, sans-serif"
-                      fontSize="16"
-                    >
-                      Sunlight
-                    </text>
+                {/* Deterministic SVG Scene Player */}
+                <div className="md:col-span-9 flex flex-col items-center justify-center gap-3">
+                  <ScenePlayer
+                    scene={currentScene}
+                    currentStepIndex={currentStepArrayIndex}
+                  />
 
-                    <path
-                      d="M96 52 Q130 56 150 82"
-                      fill="none"
-                      stroke="#FAF5EA"
-                      strokeWidth="2.2"
-                      strokeDasharray="5 4"
-                    />
-                    <polygon points="150,82 142,78 148,72" fill="#FAF5EA" />
-
-                    <path
-                      d="M160 108 C160 72, 224 64, 244 96 C224 134, 166 130, 160 108 Z"
-                      fill="#426655"
-                      fillOpacity="0.45"
-                      stroke="#D7EDE0"
-                      strokeWidth="2.5"
-                    />
-                    <line x1="160" y1="108" x2="236" y2="96" stroke="#D7EDE0" strokeWidth="2" />
-                    <text
-                      x="200"
-                      y="148"
-                      textAnchor="middle"
-                      fill="#D7EDE0"
-                      fontFamily="Patrick Hand, sans-serif"
-                      fontSize="16"
+                  {showCaptions && (
+                    <p
+                      aria-live="polite"
+                      className="font-chalk text-chalk-md text-on-chalkboard text-center max-w-2xl px-2"
+                      data-design-text-token="chalk-md"
                     >
-                      Chloroplast
-                    </text>
-
-                    <path d="M250 88 L292 64" fill="none" stroke="#DBEAF7" strokeWidth="2.2" />
-                    <text
-                      x="322"
-                      y="64"
-                      textAnchor="middle"
-                      fill="#DBEAF7"
-                      fontFamily="Patrick Hand, sans-serif"
-                      fontSize="16"
-                    >
-                      Oxygen
-                    </text>
-                    <path d="M250 106 L292 128" fill="none" stroke="#F3E3B4" strokeWidth="2.2" />
-                    <text
-                      x="322"
-                      y="134"
-                      textAnchor="middle"
-                      fill="#F3E3B4"
-                      fontFamily="Patrick Hand, sans-serif"
-                      fontSize="16"
-                    >
-                      Glucose
-                    </text>
-                  </svg>
-
-                  {/* Chalk-style Captions */}
-                  <p
-                    className="font-chalk text-chalk-md text-on-chalkboard text-center max-w-lg"
-                    data-design-text-token="chalk-md"
-                  >
-                    {CAPTIONS[lang][currentScene]}
-                  </p>
+                      &ldquo;{currentCaption}&rdquo;
+                    </p>
+                  )}
                 </div>
 
-                {/* Professor Loom Pointing & Writing Beside Board */}
-                <div className="md:col-span-4 flex flex-col items-center justify-end">
-                  <svg
-                    viewBox="0 0 140 175"
-                    className="w-32 h-40"
-                    aria-label="Professor Loom pointing with ruler"
-                  >
-                    <path
-                      d="M36 105 C36 86, 104 86, 104 105 L110 165 L30 165 Z"
-                      fill="#6E7B68"
-                      stroke="#143B3D"
-                      strokeWidth="2.5"
-                    />
-                    <polygon
-                      points="70,92 56,125 84,125"
-                      fill="#FAF5EA"
-                      stroke="#143B3D"
-                      strokeWidth="2"
-                    />
-                    <polygon
-                      points="70,98 60,93 60,103"
-                      fill="#316387"
-                      stroke="#143B3D"
-                      strokeWidth="1.5"
-                    />
-                    <polygon
-                      points="70,98 80,93 80,103"
-                      fill="#316387"
-                      stroke="#143B3D"
-                      strokeWidth="1.5"
-                    />
-                    <g className="anim-pointer">
-                      <path
-                        d="M38 110 L14 92"
-                        stroke="#6E7B68"
-                        strokeWidth="12"
-                        strokeLinecap="round"
-                      />
-                      <path
-                        d="M38 110 L14 92"
-                        stroke="#143B3D"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                      />
-                      <rect
-                        x="0"
-                        y="64"
-                        width="8"
-                        height="44"
-                        rx="2"
-                        fill="#D9BC94"
-                        stroke="#3A2714"
-                        strokeWidth="1.8"
-                        transform="rotate(-35 12 88)"
-                      />
-                    </g>
-                    <circle
-                      cx="70"
-                      cy="58"
-                      r="28"
-                      fill="#F5D5B8"
-                      stroke="#143B3D"
-                      strokeWidth="2.5"
-                    />
-                    <path
-                      d="M40 52 C38 30, 56 22, 70 24 C84 22, 102 30, 100 52 C94 42, 84 40, 70 40 C56 40, 46 42, 40 52 Z"
-                      fill="#FFFDF8"
-                      stroke="#143B3D"
-                      strokeWidth="2.5"
-                    />
-                    <circle cx="59" cy="58" r="3" fill="#143B3D" />
-                    <circle cx="81" cy="58" r="3" fill="#143B3D" />
-                    <circle
-                      cx="59"
-                      cy="58"
-                      r="9"
-                      fill="#DBEAF7"
-                      fillOpacity="0.35"
-                      stroke="#3E5D5F"
-                      strokeWidth="1.8"
-                    />
-                    <circle
-                      cx="81"
-                      cy="58"
-                      r="9"
-                      fill="#DBEAF7"
-                      fillOpacity="0.35"
-                      stroke="#3E5D5F"
-                      strokeWidth="1.8"
-                    />
-                    <line x1="68" y1="58" x2="72" y2="58" stroke="#3E5D5F" strokeWidth="1.8" />
-                    <path
-                      d="M56 71 Q63 66 70 71 Q77 66 84 71 Q77 77 70 74 Q63 77 56 71 Z"
-                      fill="#FFFDF8"
-                      stroke="#143B3D"
-                      strokeWidth="1.8"
-                    />
-                  </svg>
+                {/* Synced Professor Loom Mascot */}
+                <div className="md:col-span-3 flex flex-col items-center justify-end">
+                  <ProfessorLoom pose={activePose} size="md" />
                   <span
-                    className="font-chalk text-chalk-sm text-butter-yellow"
+                    className="font-chalk text-chalk-sm text-butter-yellow mt-1"
                     data-design-text-token="chalk-sm"
                   >
-                    Prof. Loom • Explaining
+                    Prof. Loom • {activePose}
                   </span>
                 </div>
               </div>
@@ -316,25 +308,38 @@ export function LessonStagePage() {
                   role="group"
                   aria-label="Scene progress chalk dots"
                 >
-                  {[0, 1, 2, 3].map((idx) => (
+                  {scenes.map((s, idx) => (
                     <button
-                      key={idx}
+                      key={s.id}
                       type="button"
-                      onClick={() => setCurrentScene(idx)}
-                      aria-label={`Scene ${idx + 1}`}
+                      onClick={() => selectScene(idx)}
+                      title={`Scene ${idx + 1}: ${s.title}`}
+                      aria-label={`Scene ${idx + 1}: ${s.title}`}
                       className={
-                        idx === currentScene
+                        idx === sceneIdx
                           ? 'w-3.5 h-3.5 rounded-full bg-butter-yellow border border-on-chalkboard'
-                          : 'w-3 h-3 rounded-full bg-surface-container-lowest opacity-50'
+                          : 'w-3 h-3 rounded-full bg-surface-container-lowest opacity-50 hover:opacity-80'
                       }
                     />
                   ))}
+                  <span className="font-body text-label-sm text-on-chalkboard/80 ml-1 hidden sm:inline">
+                    {currentScene.title}
+                  </span>
                 </div>
 
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setCurrentScene((s) => (s + 3) % 4)}
+                    onClick={replayScene}
+                    aria-label="Replay current scene"
+                    title="Replay scene"
+                    className="w-10 h-10 rounded-full bg-surface-container-lowest text-on-surface flex items-center justify-center hover:bg-butter-yellow active:scale-95 transition-transform"
+                  >
+                    <span className="material-symbols-outlined">replay</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectScene((sceneIdx + scenes.length - 1) % scenes.length)}
                     aria-label="Previous scene"
                     className="w-10 h-10 rounded-full bg-surface-container-lowest text-on-surface flex items-center justify-center hover:bg-butter-yellow active:scale-95 transition-transform"
                   >
@@ -343,7 +348,7 @@ export function LessonStagePage() {
                   <button
                     type="button"
                     onClick={() => setIsPlaying((p) => !p)}
-                    aria-label="Play or pause lesson"
+                    aria-label={isPlaying ? 'Pause narration' : 'Play narration'}
                     className="w-11 h-11 rounded-full bg-butter-yellow text-on-butter-yellow flex items-center justify-center shadow-sm hover:opacity-95 active:scale-95 transition-transform"
                   >
                     <span className="material-symbols-outlined">
@@ -352,7 +357,7 @@ export function LessonStagePage() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setCurrentScene((s) => (s + 1) % 4)}
+                    onClick={() => selectScene((sceneIdx + 1) % scenes.length)}
                     aria-label="Next scene"
                     className="w-10 h-10 rounded-full bg-surface-container-lowest text-on-surface flex items-center justify-center hover:bg-butter-yellow active:scale-95 transition-transform"
                   >
@@ -360,17 +365,18 @@ export function LessonStagePage() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setSpeedIdx((i) => (i + 1) % SPEEDS.length)}
+                    onClick={cycleSpeed}
+                    aria-label="Cycle playback speed"
                     className="px-3.5 py-2 rounded-full bg-surface-container-lowest text-on-surface font-body text-label-md tabular-nums hover:bg-butter-yellow transition-colors"
                   >
-                    {SPEEDS[speedIdx]}
+                    {SPEEDS[speedIdx].toFixed(2).replace(/\.00$/, '.0')}x
                   </button>
                 </div>
               </div>
             </div>
           </section>
 
-          {/* Right (Hidden until Split Mode): Lined Notebook */}
+          {/* Right (Split Mode): Quick Lined Notebook */}
           {splitMode && (
             <aside className="rounded-xl bg-surface-container-lowest border-2 border-outline-variant p-5 shadow-md flex flex-col gap-3">
               <div className="flex items-center justify-between border-b border-outline-variant pb-3">
@@ -387,14 +393,14 @@ export function LessonStagePage() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setSplitSaveMsg('Saved to Biology Notebook just now!')}
+                  onClick={() => setSplitSaveMsg('Saved! Full canvas split-mode arrives in Phase 7.')}
                   className="px-4 py-1.5 rounded-full bg-secondary-container text-on-secondary-container font-body text-label-md hover:bg-secondary hover:text-on-secondary transition-colors"
                 >
                   Save Note
                 </button>
               </div>
               <textarea
-                rows={11}
+                rows={12}
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
                 className="w-full flex-1 rounded-md bg-surface border border-outline-variant p-4 font-body text-body-md text-on-surface lined-paper focus:border-primary focus:ring-0"
@@ -407,61 +413,86 @@ export function LessonStagePage() {
           )}
         </div>
 
-        {/* Mid-Lesson Pop Quiz Bubble */}
-        <section className="rounded-xl bg-butter-yellow border-2 border-outline-variant p-5 sm:p-6 shadow-sm flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-          <div className="flex items-start gap-4">
-            <div className="w-12 h-12 rounded-full bg-surface-container-lowest text-primary flex items-center justify-center shrink-0 shadow-sm">
-              <span className="material-symbols-outlined" aria-hidden="true">
-                quiz
-              </span>
-            </div>
-            <div className="flex flex-col gap-1">
-              <span
-                className="font-body text-label-sm text-on-butter-yellow"
-                data-design-text-token="label-sm"
-              >
-                Professor Loom&apos;s Pop Quiz
-              </span>
-              <h2
-                className="font-headline text-headline-sm text-on-butter-yellow"
-                data-design-text-token="headline-sm"
-              >
-                Which gas do plants release back into the air during photosynthesis?
-              </h2>
-              <p
-                className="font-body text-body-sm text-on-butter-yellow"
-                data-design-text-token="body-sm"
-              >
-                {quizFeedback}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            {[
-              { label: 'Nitrogen', correct: false },
-              { label: 'Oxygen', correct: true },
-              { label: 'Helium', correct: false },
-            ].map((opt) => {
-              const selected = quizPicked === opt.label;
-              const stateCls = selected
-                ? opt.correct
-                  ? 'bg-secondary-container border-secondary'
-                  : 'bg-error-container border-error'
-                : 'bg-surface-container-lowest border-outline-variant hover:border-primary';
-              return (
+        {/* Pop Quiz Bubble (from scene.quiz) */}
+        {currentScene.quiz ? (
+          <section className="rounded-xl bg-butter-yellow border-2 border-outline-variant p-5 sm:p-6 shadow-sm flex flex-col gap-4">
+            <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+              <div className="flex items-start gap-4">
+                <div className="w-12 h-12 rounded-full bg-surface-container-lowest text-primary flex items-center justify-center shrink-0 shadow-sm">
+                  <span className="material-symbols-outlined" aria-hidden="true">
+                    quiz
+                  </span>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <span
+                    className="font-body text-label-sm text-on-butter-yellow"
+                    data-design-text-token="label-sm"
+                  >
+                    Professor Loom&apos;s Pop Quiz
+                  </span>
+                  <h2
+                    className="font-headline text-headline-sm text-on-butter-yellow"
+                    data-design-text-token="headline-sm"
+                  >
+                    {currentScene.quiz.question}
+                  </h2>
+                  <p
+                    className="font-body text-body-sm text-on-butter-yellow"
+                    data-design-text-token="body-sm"
+                  >
+                    {quizFeedback}
+                  </p>
+                </div>
+              </div>
+              {quizPicked !== null && quizPicked !== currentScene.quiz.correctIndex && (
                 <button
-                  key={opt.label}
                   type="button"
-                  onClick={() => answerPopQuiz(opt.label, opt.correct)}
-                  className={`px-5 py-2.5 rounded-full text-on-surface border-2 font-body text-label-lg active:scale-95 transition-transform ${stateCls}`}
+                  onClick={replayScene}
+                  className="px-4 py-2 rounded-full bg-primary text-on-primary font-body text-label-md shrink-0"
                 >
-                  {opt.label}
+                  Replay Scene
                 </button>
-              );
-            })}
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              {currentScene.quiz.options.map((opt, idx) => {
+                const selected = quizPicked === idx;
+                const isCorrect = idx === currentScene.quiz!.correctIndex;
+                const stateCls = selected
+                  ? isCorrect
+                    ? 'bg-secondary-container border-secondary'
+                    : 'bg-error-container border-error'
+                  : 'bg-surface-container-lowest border-outline-variant hover:border-primary';
+                return (
+                  <button
+                    key={opt}
+                    type="button"
+                    onClick={() => answerPopQuiz(idx)}
+                    className={`px-5 py-2.5 rounded-full text-on-surface border-2 font-body text-label-lg active:scale-95 transition-transform ${stateCls}`}
+                  >
+                    {opt}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-surface-container-low border-2 border-outline-variant px-5 py-4">
+            <span className="font-body text-body-sm text-on-surface-variant">
+              Tip: Want a custom lesson from your own notes? Paste any paragraph or textbook photo!
+            </span>
+            <Link
+              to="/create"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-primary text-on-primary font-body text-label-md"
+            >
+              <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                add
+              </span>
+              Make New Lesson
+            </Link>
           </div>
-        </section>
+        )}
       </main>
     </div>
   );

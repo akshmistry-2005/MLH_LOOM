@@ -1,37 +1,10 @@
-import { z } from 'zod';
-
 /**
  * Shared API & Domain Contract for LOOM.
- * Expanded in Phase 2 (Gemma Worker contract) and Phase 4 (full Scene DSL).
+ * Zero circular imports — all enums live in sceneDsl.ts.
  */
 
-export const ProfessorPoseSchema = z.enum([
-  'idle',
-  'thinking',
-  'writing',
-  'pointing',
-  'celebrating',
-  'encouraging',
-  'sleepy',
-  'kind-sad',
-]);
-export type ProfessorPose = z.infer<typeof ProfessorPoseSchema>;
-
-export const SceneTemplateTypeSchema = z.enum([
-  'timeline',
-  'cause_effect_chain',
-  'flowchart',
-  'process_steps',
-  'comparison_table',
-  'curve_graph',
-  'concept_map',
-  'map_arrows',
-  'definition_cards',
-  'character_graph',
-]);
-export type SceneTemplateType = z.infer<typeof SceneTemplateTypeSchema>;
-
 export * from './gemma';
+export * from './sceneDsl';
 
 /**
  * Palette tokens from Stitch project 15937979491095774562

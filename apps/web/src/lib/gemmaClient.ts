@@ -14,7 +14,7 @@ import {
 import type { z } from 'zod';
 
 const MAX_VALIDATION_RETRIES = 2;
-const CLIENT_TIMEOUT_MS = 55_000;
+const CLIENT_TIMEOUT_MS = 95_000;
 
 export class LoomApiError extends Error {
   code: GemmaErrorCode;
@@ -45,7 +45,7 @@ export interface CallGemmaJsonOptions<T> {
   task: string;
   systemPrompt?: string;
   parts: GemmaPart[];
-  schema: z.ZodType<T>;
+  schema: z.ZodType<T, z.ZodTypeDef, unknown>;
   responseSchemaName: string;
   tools?: GemmaFunctionDeclaration[];
   thinking?: boolean;

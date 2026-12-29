@@ -22,8 +22,8 @@ export interface Env {
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const MAX_BODY_BYTES = 8_500_000;
-const REQUEST_TIMEOUT_MS = 45_000;
-const MAX_UPSTREAM_RETRIES = 2;
+const REQUEST_TIMEOUT_MS = 32_000;
+const MAX_UPSTREAM_RETRIES = 1;
 
 function getAllowedOrigins(env: Env): string[] {
   return (env.ALLOWED_ORIGIN ?? 'http://localhost:5173')
@@ -210,6 +210,7 @@ async function callSingleModel(
   modelId: string,
   apiKey: string,
   req: GemmaRequest,
+  maxRetries = MAX_UPSTREAM_RETRIES,
 ): Promise<{
   ok: true;
   rawText: string;
@@ -227,7 +228,7 @@ async function callSingleModel(
   let includeMimeType = Boolean(req.responseSchemaName) || !(req.tools && req.tools.length > 0);
   let attempts = 0;
 
-  for (let retry = 0; retry <= MAX_UPSTREAM_RETRIES; retry++) {
+  for (let retry = 0; retry <= maxRetries; retry++) {
     attempts++;
     const payload = buildGeminiBody(req, includeMimeType);
 
@@ -247,7 +248,7 @@ async function callSingleModel(
       );
     } catch (err) {
       const isTimeout = err instanceof Error && err.name === 'AbortError';
-      if (retry < MAX_UPSTREAM_RETRIES) {
+      if (retry < maxRetries) {
         await sleep(500 * 2 ** retry);
         continue;
       }
@@ -292,7 +293,7 @@ async function callSingleModel(
         };
       }
 
-      if (isRetryableStatus(res.status) && retry < MAX_UPSTREAM_RETRIES) {
+      if (isRetryableStatus(res.status) && retry < maxRetries) {
         const retryAfter = res.headers.get('Retry-After');
         const waitMs = retryAfter ? Math.min(Number(retryAfter) * 1000 || 1000, 4000) : 700 * 2 ** retry;
         await sleep(waitMs);
@@ -328,7 +329,7 @@ async function callSingleModel(
 
     const rawText = textParts.join('\n').trim();
     if (!rawText && functionCalls.length === 0) {
-      if (retry < MAX_UPSTREAM_RETRIES) {
+      if (retry < maxRetries) {
         await sleep(400);
         continue;
       }
@@ -480,20 +481,18 @@ export default {
     let modelUsed = primaryModel;
     let usedFallback = false;
 
-    const primaryRes = await callSingleModel(primaryModel, apiKey, parsed.data);
+    const hasFallback = Boolean(
+      fallbackModel && fallbackModel !== primaryModel && isAllowedGemmaModelId(fallbackModel),
+    );
+    // Fail over quickly to the fallback Gemma 4 model instead of spending 60s+ retrying a congested one
+    const primaryRes = await callSingleModel(primaryModel, apiKey, parsed.data, hasFallback ? 0 : 1);
     totalAttempts += primaryRes.attempts;
 
     let finalRes = primaryRes;
-    if (
-      !primaryRes.ok &&
-      primaryRes.retryableForFallback &&
-      fallbackModel &&
-      fallbackModel !== primaryModel &&
-      isAllowedGemmaModelId(fallbackModel)
-    ) {
+    if (!primaryRes.ok && primaryRes.retryableForFallback && hasFallback && fallbackModel) {
       modelUsed = fallbackModel;
       usedFallback = true;
-      finalRes = await callSingleModel(fallbackModel, apiKey, parsed.data);
+      finalRes = await callSingleModel(fallbackModel, apiKey, parsed.data, 1);
       totalAttempts += finalRes.attempts;
     }
 
