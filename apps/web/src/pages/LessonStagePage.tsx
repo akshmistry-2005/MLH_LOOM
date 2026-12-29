@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
+  SceneQuizSchema,
   splitNarrationSentences,
   type ConceptGraph,
+  type GemmaFunctionCall,
   type ProfessorPose,
   type Storyboard,
 } from '@loom/shared';
@@ -11,7 +13,13 @@ import { CritiqueDrawer } from '../components/CritiqueDrawer';
 import { useOffscreenSceneCapture } from '../components/OffscreenSceneRenderer';
 import { ProfessorLoom } from '../components/ProfessorLoom';
 import { ScenePlayer } from '../components/ScenePlayer';
+import { TutorDrawer } from '../components/TutorDrawer';
 import { useClassroom } from '../context/ClassroomContext';
+import {
+  downloadBlob,
+  startBoardWebmRecording,
+  type ActiveBoardRecording,
+} from '../lib/boardRecorder';
 import {
   DEMO_CONCEPT_GRAPH,
   DEMO_LESSON_SOURCE,
@@ -19,6 +27,7 @@ import {
   DEMO_LESSON_TITLE,
   DEMO_STORYBOARD,
 } from '../lib/demoLesson';
+import { callGemmaJson } from '../lib/gemmaClient';
 import {
   critiqueAndFixScene,
   runSelfCheckBatch,
@@ -69,7 +78,13 @@ export function LessonStagePage() {
   const [scenesState, setScenesState] = useState(activeLesson.storyboard.scenes);
   const [critiqueLogs, setCritiqueLogs] = useState<CritiqueLogEntry[]>(activeLesson.critiqueLog);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [tutorOpen, setTutorOpen] = useState(false);
+  const [highlightedIds, setHighlightedIds] = useState<string[]>([]);
   const [checkingFacts, setCheckingFacts] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [saveToast, setSaveToast] = useState<string | null>(null);
+  const recorderRef = useRef<ActiveBoardRecording | null>(null);
+  const boardSvgRef = useRef<SVGSVGElement | null>(null);
 
   useEffect(() => {
     setScenesState(activeLesson.storyboard.scenes);
@@ -116,9 +131,14 @@ export function LessonStagePage() {
     return idx >= 0 ? idx : 0;
   }, [currentScene.steps, currentStep]);
 
-  const activePose: ProfessorPose = isPlaying
-    ? (currentStep?.professorPose ?? 'pointing')
-    : 'idle';
+  const activePose: ProfessorPose =
+    quizPicked !== null && currentScene.quiz
+      ? quizPicked === currentScene.quiz.correctIndex
+        ? 'celebrating'
+        : 'encouraging'
+      : isPlaying
+        ? (currentStep?.professorPose ?? 'pointing')
+        : 'idle';
 
   const currentCaption =
     sentences[Math.min(stepIdx, Math.max(0, sentences.length - 1))] ?? currentScene.narration;
@@ -205,8 +225,139 @@ export function LessonStagePage() {
       setQuizFeedback(`Bravo! ${currentScene.quiz.explanation}`);
     } else {
       setQuizFeedback(
-        `Not quite — ${currentScene.quiz.explanation} Let's replay this scene!`,
+        `Not quite — ${currentScene.quiz.explanation} Replaying this scene so you can spot it!`,
       );
+      window.setTimeout(() => {
+        setStepIdx(0);
+        setIsPlaying(true);
+      }, 900);
+    }
+  }
+
+  function executeTutorTool(call: GemmaFunctionCall): string | void {
+    const args = call.args ?? {};
+    if (call.name === 'replay_scene') {
+      const targetId = String(args.sceneId ?? '');
+      const idx = scenesState.findIndex((s) => s.id === targetId);
+      if (idx >= 0) {
+        setSceneIdx(idx);
+        setStepIdx(0);
+        setIsPlaying(true);
+        return `Replayed Scene ${idx + 1}`;
+      }
+      return `Replayed current scene`;
+    }
+    if (call.name === 'highlight') {
+      const ids = Array.isArray(args.elementIds) ? args.elementIds.map(String) : [];
+      setHighlightedIds(ids);
+      window.setTimeout(() => setHighlightedIds([]), 4500);
+      return ids.length > 0 ? `Highlighted ${ids.join(', ')}` : 'Highlighted board';
+    }
+    if (call.name === 'change_parameter') {
+      const targetSceneId = String(args.sceneId ?? currentScene.id);
+      const key = String(args.key ?? '');
+      const rawVal = String(args.value ?? '');
+      setScenesState((prev) =>
+        prev.map((scene) => {
+          if (scene.id !== targetSceneId) return scene;
+          if (key === 'shift' || key === 'scale') {
+            const num = Number(rawVal) || (key === 'shift' ? -12 : 1.25);
+            return {
+              ...scene,
+              elements: scene.elements.map((el) => {
+                if (el.kind !== 'curve' || !el.points) return el;
+                return {
+                  ...el,
+                  points: el.points.map((p) => ({
+                    x: p.x,
+                    y: Math.max(
+                      8,
+                      Math.min(
+                        92,
+                        key === 'shift' ? p.y - num : 50 + (p.y - 50) * num,
+                      ),
+                    ),
+                  })),
+                };
+              }),
+            };
+          }
+          if (key.startsWith('label:')) {
+            const elId = key.slice(6);
+            return {
+              ...scene,
+              elements: scene.elements.map((el) =>
+                el.id === elId ? { ...el, text: rawVal } : el,
+              ),
+            };
+          }
+          return scene;
+        }),
+      );
+      return `Updated ${key} → ${rawVal}`;
+    }
+    if (call.name === 'generate_quiz') {
+      const topic = String(args.topic ?? currentScene.title);
+      void callGemmaJson({
+        task: 'tutor_generate_quiz',
+        systemPrompt:
+          'Generate ONE 4-option multiple choice pop quiz question on the given topic. Return ONLY valid JSON: { question, options: [4 strings], correctIndex (0-3), explanation }.',
+        parts: [
+          {
+            type: 'text',
+            text: `TOPIC: ${topic}\nSOURCE TEXT:\n${activeLesson.sourceText}`,
+          },
+        ],
+        schema: SceneQuizSchema,
+        responseSchemaName: 'SceneQuiz',
+      })
+        .then((res) => {
+          setScenesState((prev) =>
+            prev.map((s, i) => (i === sceneIdx ? { ...s, quiz: res.data } : s)),
+          );
+          setQuizPicked(null);
+          setQuizFeedback('Fresh pop quiz ready from Professor Loom!');
+        })
+        .catch(() => {
+          // ignore transient failure cleanly
+        });
+      return `Quiz requested: ${topic}`;
+    }
+  }
+
+  async function handleSaveLesson() {
+    const now = Date.now();
+    await saveLessonRecord({
+      id: activeLesson.record?.id ?? `lesson_saved_${now}`,
+      title: activeLesson.title,
+      subject: activeLesson.subject,
+      sourceText: activeLesson.sourceText,
+      language: activeLesson.language,
+      status: 'ready',
+      createdAt: activeLesson.record?.createdAt ?? now,
+      updatedAt: now,
+      conceptGraph: activeLesson.conceptGraph,
+      storyboard: { scenes: scenesState },
+      critiqueLog: critiqueLogs,
+    });
+    setSaveToast('Saved to desk!');
+    window.setTimeout(() => setSaveToast(null), 2400);
+  }
+
+  async function handleToggleRecord() {
+    if (recording && recorderRef.current) {
+      const blob = await recorderRef.current.stop();
+      recorderRef.current = null;
+      setRecording(false);
+      downloadBlob(blob, `${activeLesson.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.webm`);
+      return;
+    }
+    try {
+      recorderRef.current = startBoardWebmRecording(() => boardSvgRef.current);
+      setRecording(true);
+    } catch (err) {
+      setSaveToast(err instanceof Error ? err.message : 'Recording unavailable');
+      window.setTimeout(() => setSaveToast(null), 2600);
     }
   }
 
@@ -287,6 +438,15 @@ export function LessonStagePage() {
         onRunCheck={() => void handleRunSelfCheck()}
         onDemoInjectAndCheck={() => void handleDemoInjectUnfaithfulAndCheck()}
       />
+      <TutorDrawer
+        open={tutorOpen}
+        onClose={() => setTutorOpen(false)}
+        lessonTitle={activeLesson.title}
+        language={activeLesson.language}
+        scenes={scenesState}
+        activeSceneId={currentScene.id}
+        onExecuteTool={executeTutorTool}
+      />
       <ClassroomHeader activeNav="board" />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-gutter-md md:px-gutter-lg py-gutter-lg flex flex-col gap-gutter-lg">
@@ -310,6 +470,17 @@ export function LessonStagePage() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              onClick={() => setTutorOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-tertiary-container text-on-tertiary-container border border-tertiary/40 font-body text-label-sm hover:opacity-90"
+            >
+              <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                forum
+              </span>
+              Ask Tutor
+            </button>
+
+            <button
+              type="button"
               onClick={() => setDrawerOpen(true)}
               className={
                 totalFixedIssues > 0
@@ -323,6 +494,34 @@ export function LessonStagePage() {
               {totalFixedIssues > 0
                 ? `Fixed ${totalFixedIssues} ${totalFixedIssues === 1 ? 'issue' : 'issues'}`
                 : 'How I checked this'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleSaveLesson()}
+              aria-label="Save lesson to desk"
+              className="inline-flex items-center gap-1 px-3 py-2 rounded-full bg-surface-container-low text-on-surface border border-outline-variant font-body text-label-sm hover:bg-surface-container"
+            >
+              <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                bookmark_add
+              </span>
+              {saveToast ?? 'Save'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleToggleRecord()}
+              aria-label={recording ? 'Stop recording WebM' : 'Record WebM clip'}
+              className={
+                recording
+                  ? 'inline-flex items-center gap-1 px-3 py-2 rounded-full bg-error text-on-error font-body text-label-sm animate-pulse'
+                  : 'inline-flex items-center gap-1 px-3 py-2 rounded-full bg-surface-container-low text-on-surface border border-outline-variant font-body text-label-sm hover:bg-surface-container'
+              }
+            >
+              <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                {recording ? 'stop_circle' : 'videocam'}
+              </span>
+              {recording ? 'Stop & Save' : 'Record'}
             </button>
 
             {voices.length > 0 && (
@@ -397,6 +596,8 @@ export function LessonStagePage() {
                   <ScenePlayer
                     scene={currentScene}
                     currentStepIndex={currentStepArrayIndex}
+                    highlightedIds={highlightedIds}
+                    svgRef={boardSvgRef}
                   />
 
                   {showCaptions && (
