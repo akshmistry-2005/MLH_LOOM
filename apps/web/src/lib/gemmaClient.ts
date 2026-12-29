@@ -14,7 +14,7 @@ import {
 import type { z } from 'zod';
 
 const MAX_VALIDATION_RETRIES = 2;
-const CLIENT_TIMEOUT_MS = 95_000;
+const CLIENT_TIMEOUT_MS = 160_000;
 
 export class LoomApiError extends Error {
   code: GemmaErrorCode;

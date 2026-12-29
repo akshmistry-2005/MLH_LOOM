@@ -52,8 +52,8 @@ Rules:
   ]
 }`;
 
-const STORYBOARD_SYSTEM_PROMPT = `You are Professor Loom designing an animated chalkboard storyboard for students.
-Create 4 to 6 concise, visually clean scenes STRICTLY grounded in the provided Concept Graph and Source Text.
+const STORYBOARD_SYSTEM_PROMPT = `You are Professor Loom designing a concise animated chalkboard storyboard.
+Create EXACTLY 4 crisp, visually clean scenes STRICTLY grounded in the Concept Graph and Source Text (2-4 elements per scene, compact JSON).
 
 Choose templateType that best fits the subject (prefer "timeline", "cause_effect_chain", or "curve_graph" whenever suitable):
 - History / chronology -> "timeline"
@@ -62,11 +62,8 @@ Choose templateType that best fits the subject (prefer "timeline", "cause_effect
 - Other allowed values: "flowchart", "process_steps", "comparison_table", "concept_map", "map_arrows", "definition_cards", "character_graph"
 
 Coordinate system:
-- x and y are percentages from 0 to 100 (keep elements comfortably inside x: 10..90, y: 18..82).
-- Spread elements horizontally with generous spacing so text NEVER overlaps!
-- For timeline: place 3-4 box/card nodes evenly at x = 18, 40, 62, 84 and y = 48 (use "subtext" for date/year).
-- For cause_effect_chain: place 3-4 box/card nodes left-to-right at x = 16, 48, 80 and y = 48, connected by kind: "arrow" elements with fromId and toId.
-- For curve_graph: include 1 kind: "axis" element (text: "Y-Axis | X-Axis"), 1-2 kind: "curve" elements with 4-6 points (0-100 coords, note y=15 is top, y=85 is bottom), and 1-2 short label/box callouts.
+- x and y are percentages 0-100 (keep inside x: 14..86, y: 24..78 with generous spacing).
+- Keep element "text" short (2-5 words). "subtext" optional (2-5 words).
 
 Allowed values:
 - kind: "box" | "circle" | "arrow" | "label" | "icon" | "axis" | "curve" | "card"
@@ -76,10 +73,9 @@ Allowed values:
 
 CRITICAL:
 - Write EVERY scene "title", "narration", and "quiz" strictly in the requested Lesson Language.
-- Keep "narration" to 2-3 short friendly spoken sentences per scene (good for SpeechSynthesis).
-- Every element MUST carry "sourceQuote" copied from the Source Text (empty string "" only for decorative axes/arrows).
-- steps[].at is the 0-based sentence index inside that scene's narration (0, 1, 2...).
-- Include a 4-option multiple-choice "quiz" object on at least 2 scenes.
+- Keep "narration" to 2 short friendly spoken sentences per scene.
+- Every node element carries a short verbatim "sourceQuote" from Source Text ("" only for decorative axes/arrows).
+- Include a 4-option "quiz" object on Scene 1 and Scene 4 only (omit on scenes 2 & 3 to stay fast and concise).
 
 Return ONLY valid JSON:
 {
@@ -88,17 +84,16 @@ Return ONLY valid JSON:
       "id": "s1",
       "templateType": "cause_effect_chain",
       "title": "Scene Title",
-      "narration": "Sentence one. Sentence two. Sentence three.",
-      "durationHint": 10,
+      "narration": "Sentence one. Sentence two.",
+      "durationHint": 8,
       "elements": [
-        { "id": "e1", "kind": "box", "text": "Short label", "subtext": "optional short detail", "x": 20, "y": 48, "width": 20, "height": 18, "tone": "butter", "sourceQuote": "exact quote" },
-        { "id": "e2", "kind": "box", "text": "Next concept", "x": 55, "y": 48, "width": 20, "height": 18, "tone": "sage", "sourceQuote": "exact quote" },
-        { "id": "a1", "kind": "arrow", "text": "causes", "fromId": "e1", "toId": "e2", "x": 38, "y": 48, "tone": "chalk", "sourceQuote": "exact quote" }
+        { "id": "e1", "kind": "box", "text": "Short label", "x": 22, "y": 50, "width": 20, "height": 18, "tone": "butter", "sourceQuote": "exact quote" },
+        { "id": "e2", "kind": "box", "text": "Next concept", "x": 76, "y": 50, "width": 20, "height": 18, "tone": "sage", "sourceQuote": "exact quote" },
+        { "id": "a1", "kind": "arrow", "text": "causes", "fromId": "e1", "toId": "e2", "x": 50, "y": 50, "tone": "chalk", "sourceQuote": "" }
       ],
       "steps": [
         { "at": 0, "action": "appear", "targetIds": ["e1"], "professorPose": "writing" },
-        { "at": 1, "action": "draw_arrow", "targetIds": ["a1", "e2"], "professorPose": "pointing" },
-        { "at": 2, "action": "highlight", "targetIds": ["e2"], "professorPose": "encouraging" }
+        { "at": 1, "action": "draw_arrow", "targetIds": ["a1", "e2"], "professorPose": "pointing" }
       ],
       "quiz": {
         "question": "Short question?",

@@ -2,7 +2,10 @@
   "name": "loom-worker",
   "main": "src/index.ts",
   "compatibility_date": "2025-02-01",
+  "observability": {
+    "enabled": true
+  },
   "vars": {
-    "ALLOWED_ORIGIN": "http://localhost:5173,http://127.0.0.1:5173"
+    "ALLOWED_ORIGIN": "https://loom-classroom.pages.dev,http://localhost:5173,http://127.0.0.1:5173"
   }
 }

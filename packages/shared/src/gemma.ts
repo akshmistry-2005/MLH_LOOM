@@ -108,13 +108,22 @@ export type GemmaImageOcrOutput = z.infer<typeof GemmaImageOcrOutputSchema>;
 export const JSON_ONLY_INSTRUCTION =
   'Return ONLY valid JSON. Do not include markdown code fences, backticks, explanations, or any text outside the JSON object.';
 
-/** Strictly enforce Gemma models only (never Gemini Flash/Pro/Live). */
+/**
+ * Strictly enforce Gemma models only (never Gemini Flash/Pro/Live, never OpenAI GPT).
+ * Allows:
+ * - Gemini API IDs: `gemma-4-26b-a4b-it`, `gemma-4-31b-it`
+ * - OpenRouter IDs: `google/gemma-4-26b-a4b-it:free`, `google/gemma-4-31b-it`
+ */
 export function isAllowedGemmaModelId(modelId: string | undefined | null): boolean {
   if (!modelId) return false;
   const normalized = modelId.trim().toLowerCase();
-  if (!normalized.startsWith('gemma-')) return false;
-  if (normalized.includes('gemini')) return false;
-  return /^[a-z0-9._-]+$/.test(normalized);
+  if (normalized.includes('gemini') || normalized.includes('openai') || normalized.includes('gpt')) {
+    return false;
+  }
+  const isDirectGemma = normalized.startsWith('gemma-');
+  const isOpenRouterGemma = normalized.startsWith('google/gemma-');
+  if (!isDirectGemma && !isOpenRouterGemma) return false;
+  return /^[a-z0-9./:_-]+$/.test(normalized);
 }
 
 /** Remove control characters (except newlines/tabs) and trim excess whitespace. */
