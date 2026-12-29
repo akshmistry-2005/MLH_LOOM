@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
+import { motion } from 'framer-motion';
 import {
   SceneQuizSchema,
   splitNarrationSentences,
@@ -10,6 +11,7 @@ import {
 } from '@loom/shared';
 import { ClassroomHeader } from '../components/ClassroomHeader';
 import { CritiqueDrawer } from '../components/CritiqueDrawer';
+import type { NotebookWorkspaceHandle } from '../components/NotebookWorkspace';
 import { useOffscreenSceneCapture } from '../components/OffscreenSceneRenderer';
 import { ProfessorLoom } from '../components/ProfessorLoom';
 import { ScenePlayer } from '../components/ScenePlayer';
@@ -21,13 +23,27 @@ import {
   type ActiveBoardRecording,
 } from '../lib/boardRecorder';
 import {
+  listNotebooks,
+  saveNotebook as saveNotebookToDb,
+} from '../lib/db';
+import {
   DEMO_CONCEPT_GRAPH,
   DEMO_LESSON_SOURCE,
   DEMO_LESSON_SUBJECT,
   DEMO_LESSON_TITLE,
   DEMO_STORYBOARD,
 } from '../lib/demoLesson';
+import { exportNotebookToPdf } from '../lib/exportPdf';
 import { callGemmaJson } from '../lib/gemmaClient';
+import {
+  makeEmptyCanvasState,
+  parseCanvasJson,
+  type NotebookCanvasState,
+} from '../lib/notebookTypes';
+
+const LazyNotebookWorkspace = lazy(() =>
+  import('../components/NotebookWorkspace').then((m) => ({ default: m.NotebookWorkspace })),
+);
 import {
   critiqueAndFixScene,
   runSelfCheckBatch,
@@ -107,12 +123,73 @@ export function LessonStagePage() {
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [voiceUri, setVoiceUri] = useState(settings.preferredVoiceUri ?? '');
   const [splitMode, setSplitMode] = useState(false);
+  const [splitPct, setSplitPct] = useState(50);
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const splitWsRef = useRef<NotebookWorkspaceHandle | null>(null);
+  const [splitNoteId, setSplitNoteId] = useState<string>('');
   const [notes, setNotes] = useState(
     '• Key concepts from the chalkboard\n• Jot questions for Professor Loom here',
   );
-  const [splitSaveMsg, setSplitSaveMsg] = useState('Synced with your Notebook.');
+  const [splitCanvasState, setSplitCanvasState] = useState<NotebookCanvasState>(
+    makeEmptyCanvasState(),
+  );
+  const [splitSaveMsg, setSplitSaveMsg] = useState('Autosaves to your Notebook bookshelf.');
   const [quizPicked, setQuizPicked] = useState<number | null>(null);
   const [quizFeedback, setQuizFeedback] = useState('Pick an answer below to test your memory!');
+
+  // Load or initialize a linked notebook for this lesson when Split Mode opens
+  useEffect(() => {
+    if (!splitMode || splitNoteId) return;
+    void (async () => {
+      const targetId = `nb_lesson_${activeLesson.record?.id ?? 'demo'}`;
+      const existingList = await listNotebooks();
+      const found = existingList.find((b) => b.id === targetId);
+      setSplitNoteId(targetId);
+      if (found) {
+        setNotes(found.typedText);
+        setSplitCanvasState(parseCanvasJson(found.canvasJson));
+      }
+    })();
+  }, [splitMode, splitNoteId, activeLesson.record?.id]);
+
+  // Autosave split notes to IndexedDB
+  useEffect(() => {
+    if (!splitMode || !splitNoteId) return;
+    const t = window.setTimeout(() => {
+      const now = Date.now();
+      void saveNotebookToDb({
+        id: splitNoteId,
+        title: `${activeLesson.title} Notes`,
+        colorToken: 'secondary',
+        typedText: notes,
+        canvasJson: JSON.stringify(splitCanvasState),
+        linkedLessonId: activeLesson.record?.id,
+        createdAt: now,
+        updatedAt: now,
+      });
+      setSplitSaveMsg('Auto-saved to Notebook bookshelf ✓');
+    }, 700);
+    return () => window.clearTimeout(t);
+  }, [splitMode, splitNoteId, notes, splitCanvasState, activeLesson.title, activeLesson.record?.id]);
+
+  function startDividerDrag(e: React.PointerEvent<HTMLDivElement>) {
+    e.preventDefault();
+    const container = splitContainerRef.current;
+    if (!container) return;
+
+    const onMove = (ev: PointerEvent) => {
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const pct = ((ev.clientX - rect.left) / rect.width) * 100;
+      setSplitPct(Math.max(32, Math.min(68, pct)));
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }
 
   const cancelSpeechRef = useRef<(() => void) | null>(null);
   const currentScene = scenes[Math.min(sceneIdx, scenes.length - 1)];
@@ -579,16 +656,18 @@ export function LessonStagePage() {
           </div>
         </div>
 
-        {/* Classroom Stage Container (Switches to 50/50 Split Mode) */}
+        {/* Classroom Stage Container (Switches to animated draggable 50/50 Split Mode) */}
         <div
-          className={
-            splitMode
-              ? 'grid grid-cols-1 lg:grid-cols-2 gap-gutter-lg items-stretch'
-              : 'grid grid-cols-1 gap-gutter-lg items-stretch'
-          }
+          ref={splitContainerRef}
+          className="flex flex-col lg:flex-row gap-4 lg:gap-0 items-stretch w-full"
         >
           {/* Left / Full: Classroom Frame + Chalkboard Scene Player + Professor Loom */}
-          <section className="rounded-xl bg-wood-desk p-3 sm:p-4 border-2 border-outline-variant shadow-md flex flex-col gap-3">
+          <motion.section
+            layout
+            transition={{ duration: 0.28, ease: [0.2, 0.9, 0.3, 1] }}
+            style={splitMode ? { width: '100%', flex: `0 0 ${splitPct}%` } : { flex: '1 1 100%' }}
+            className="min-w-0 rounded-xl bg-wood-desk p-3 sm:p-4 border-2 border-outline-variant shadow-md flex flex-col gap-3"
+          >
             <div className="rounded-lg bg-chalkboard text-on-chalkboard p-4 sm:p-6 border-2 border-outline flex flex-col justify-between gap-4 min-h-[420px] relative">
               <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center flex-1">
                 {/* Deterministic SVG Scene Player */}
@@ -696,12 +775,32 @@ export function LessonStagePage() {
                 </div>
               </div>
             </div>
-          </section>
+          </motion.section>
 
-          {/* Right (Split Mode): Quick Lined Notebook */}
+          {/* Draggable Divider Handle (Desktop split mode) */}
           {splitMode && (
-            <aside className="rounded-xl bg-surface-container-lowest border-2 border-outline-variant p-5 shadow-md flex flex-col gap-3">
-              <div className="flex items-center justify-between border-b border-outline-variant pb-3">
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Drag to resize lesson and notebook panes"
+              tabIndex={0}
+              onPointerDown={startDividerDrag}
+              className="hidden lg:flex w-4 shrink-0 cursor-col-resize items-center justify-center group"
+            >
+              <div className="w-1.5 h-20 rounded-full bg-outline-variant group-hover:bg-primary transition-colors" />
+            </div>
+          )}
+
+          {/* Right (Split Mode): Live Interactive react-konva Notebook */}
+          {splitMode && (
+            <motion.aside
+              initial={{ opacity: 0, x: 24 }}
+              animate={{ opacity: 1, x: 0 }}
+              transition={{ duration: 0.28, ease: [0.2, 0.9, 0.3, 1] }}
+              style={{ flex: '1 1 0%' }}
+              className="min-w-0 rounded-xl bg-surface-container-lowest border-2 border-outline-variant p-4 sm:p-5 shadow-md flex flex-col gap-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-outline-variant pb-3">
                 <div className="flex items-center gap-2">
                   <span className="material-symbols-outlined text-secondary" aria-hidden="true">
                     edit_note
@@ -713,25 +812,65 @@ export function LessonStagePage() {
                     Quick Lesson Notes
                   </h2>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setSplitSaveMsg('Saved! Full canvas split-mode arrives in Phase 7.')}
-                  className="px-4 py-1.5 rounded-full bg-secondary-container text-on-secondary-container font-body text-label-md hover:bg-secondary hover:text-on-secondary transition-colors"
-                >
-                  Save Note
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const now = Date.now();
+                      void saveNotebookToDb({
+                        id: splitNoteId || `nb_lesson_${activeLesson.record?.id ?? 'demo'}`,
+                        title: `${activeLesson.title} Notes`,
+                        colorToken: 'secondary',
+                        typedText: notes,
+                        canvasJson: JSON.stringify(splitCanvasState),
+                        linkedLessonId: activeLesson.record?.id,
+                        createdAt: now,
+                        updatedAt: now,
+                      });
+                      setSplitSaveMsg('Saved to Notebook bookshelf ✓');
+                    }}
+                    className="px-3 py-1.5 rounded-full bg-secondary-container text-on-secondary-container font-body text-label-sm hover:bg-secondary hover:text-on-secondary transition-colors"
+                  >
+                    Save
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void exportNotebookToPdf({
+                        title: `${activeLesson.title} Notes`,
+                        typedText: notes,
+                        canvasDataUrl: splitWsRef.current?.getCanvasDataUrl() ?? null,
+                      })
+                    }
+                    className="px-3 py-1.5 rounded-full bg-tertiary-container text-on-tertiary-container font-body text-label-sm hover:opacity-90"
+                  >
+                    PDF
+                  </button>
+                </div>
               </div>
-              <textarea
-                rows={12}
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                className="w-full flex-1 rounded-md bg-surface border border-outline-variant p-4 font-body text-body-md text-on-surface lined-paper focus:border-primary focus:ring-0"
-                placeholder="Jot down key ideas while watching Professor Loom..."
-              />
+
+              <Suspense
+                fallback={
+                  <div className="h-[340px] rounded-lg bg-surface-container-low border-2 border-dashed border-outline-variant flex items-center justify-center font-chalk text-chalk-sm text-on-surface-variant">
+                    Opening sketchpad…
+                  </div>
+                }
+              >
+                <LazyNotebookWorkspace
+                  ref={splitWsRef}
+                  compact
+                  showInlineToolbar
+                  typedText={notes}
+                  onTypedTextChange={setNotes}
+                  canvasState={splitCanvasState}
+                  onCanvasStateChange={setSplitCanvasState}
+                />
+              </Suspense>
+
               <p className="font-body text-body-sm text-secondary" data-design-text-token="body-sm">
                 {splitSaveMsg}
               </p>
-            </aside>
+            </motion.aside>
           )}
         </div>
 
